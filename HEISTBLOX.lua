@@ -28,6 +28,10 @@ export type HeistState = {
 	maxEspDistance: number,
 	collapsed: boolean,
 }
+
+local ESP_REFRESH_INTERVAL: number = 1.5
+local TEXT_SHOW_DISTANCE: number = 35
+local MAX_BILLBOARDS_PER_PASS: number = 12
 local localPlayer: Player = Players.LocalPlayer
 local camera: Camera? = workspace.CurrentCamera
 
@@ -53,72 +57,76 @@ local state: HeistState = {
 	aimbotEnabled = false,
 	wallCheckEnabled = true,
 	aimSmoothness = 0.25,
-	maxEspDistance = 300,
+	maxEspDistance = 250,
 	collapsed = false,
 }
 
 local env: { [any]: any } = (typeof(getgenv) == "function" and getgenv()) or _G
-if typeof(env.__HEISTBLOX_V4_CLEANUP) == "function" then
-	pcall(env.__HEISTBLOX_V4_CLEANUP)
+if typeof(env.__HEISTBLOX_V5_CLEANUP) == "function" then
+	pcall(env.__HEISTBLOX_V5_CLEANUP)
 end
 local function normalizeToken(str: string): string
 	return string.lower(string.gsub(str, "[%s_%-]", ""))
 end
 
-local function detectTeamRole(plr: Player): TeamRole
-	local teamObj: Team? = plr.Team
-	if teamObj then
-		local tName: string = string.lower(teamObj.Name)
-		if string.find(tName, "crim", 1, true) or string.find(tName, "rob", 1, true) then
-			return "Criminal"
-		end
-		if string.find(tName, "pol", 1, true) or string.find(tName, "cop", 1, true) or string.find(tName, "swat", 1, true) then
-			return "Police"
-		end
-		if string.find(tName, "civ", 1, true) or string.find(tName, "citizen", 1, true) or string.find(tName, "innocent", 1, true) then
-			return "Civilian"
+local function matchRoleText(raw: string): TeamRole?
+	local s: string = string.lower(raw)
+	if string.find(s, "crim", 1, true) or string.find(s, "rob", 1, true) or string.find(s, "hostile", 1, true) then
+		return "Criminal"
+	end
+	if string.find(s, "pol", 1, true) or string.find(s, "cop", 1, true) or string.find(s, "swat", 1, true) or string.find(s, "order", 1, true) then
+		return "Police"
+	end
+	if string.find(s, "civ", 1, true) or string.find(s, "citizen", 1, true) or string.find(s, "hostage", 1, true) then
+		return "Civilian"
+	end
+	return nil
+end
+
+local function scanRoleSource(inst: Instance?): TeamRole?
+	if not inst then
+		return nil
+	end
+	for k: string, v: any in pairs(inst:GetAttributes()) do
+		local lk: string = string.lower(k)
+		if (string.find(lk, "team", 1, true) or string.find(lk, "role", 1, true) or string.find(lk, "class", 1, true) or string.find(lk, "side", 1, true))
+			and type(v) == "string"
+		then
+			local r: TeamRole? = matchRoleText(v)
+			if r then return r end
 		end
 	end
-
-	local char: Model? = plr.Character
-	if char then
-		for k: string, v: any in pairs(char:GetAttributes()) do
-			local lk: string = string.lower(k)
-			if (lk == "team" or lk == "role") and type(v) == "string" then
-				local lv: string = string.lower(v)
-				if string.find(lv, "crim", 1, true) then return "Criminal" end
-				if string.find(lv, "pol", 1, true) or string.find(lv, "cop", 1, true) then return "Police" end
-				if string.find(lv, "civ", 1, true) then return "Civilian" end
+	for _, desc: Instance in ipairs(inst:GetDescendants()) do
+		if desc:IsA("StringValue") then
+			local dn: string = string.lower(desc.Name)
+			if string.find(dn, "team", 1, true) or string.find(dn, "role", 1, true) or string.find(dn, "class", 1, true) then
+				local r: TeamRole? = matchRoleText(desc.Value)
+				if r then return r end
 			end
 		end
 	end
+	return nil
+end
 
-	return "None"
+local function detectTeamRole(plr: Player): TeamRole
+	if plr.Team then
+		local rTeam: TeamRole? = matchRoleText(plr.Team.Name)
+		if rTeam then return rTeam end
+	end
+	return scanRoleSource(plr) or scanRoleSource(plr.Character) or "None"
 end
 
 local function getRoleColor(role: TeamRole): Color3
-	if role == "Criminal" then
-		return Color3.fromRGB(255, 55, 65)
-	end
-	if role == "Police" then
-		return Color3.fromRGB(55, 145, 255)
-	end
-	if role == "Civilian" then
-		return Color3.fromRGB(240, 215, 75)
-	end
+	if role == "Criminal" then return Color3.fromRGB(255, 55, 65) end
+	if role == "Police" then return Color3.fromRGB(55, 145, 255) end
+	if role == "Civilian" then return Color3.fromRGB(240, 215, 75) end
 	return Color3.fromRGB(175, 182, 196)
 end
 
 local function getEquipColorByRole(role: TeamRole): Color3
-	if role == "Criminal" then
-		return Color3.fromRGB(255, 125, 135)
-	end
-	if role == "Police" then
-		return Color3.fromRGB(125, 200, 255)
-	end
-	if role == "Civilian" then
-		return Color3.fromRGB(255, 235, 135)
-	end
+	if role == "Criminal" then return Color3.fromRGB(255, 125, 135) end
+	if role == "Police" then return Color3.fromRGB(125, 200, 255) end
+	if role == "Civilian" then return Color3.fromRGB(255, 235, 135) end
 	return Color3.fromRGB(210, 216, 228)
 end
 local function matchWikiLoot(objName: string): string?
@@ -191,6 +199,22 @@ local function getPlayerEquipmentSummary(plr: Player): string
 		table.insert(out, "Bag: " .. table.concat(inv, ", "))
 	end
 	return table.concat(out, " | ")
+end
+
+local function getWorldPosition(inst: Instance): Vector3?
+	if inst:IsA("BasePart") then return inst.Position end
+	if inst:IsA("Model") then return inst:GetPivot().Position end
+	local parent: Instance? = inst.Parent
+	if parent and parent:IsA("BasePart") then return parent.Position end
+	if parent and parent:IsA("Model") then return parent:GetPivot().Position end
+	return nil
+end
+
+local function getAdorneeInstance(inst: Instance): Instance?
+	if inst:IsA("Model") or inst:IsA("BasePart") then return inst end
+	local parent: Instance? = inst.Parent
+	if parent and (parent:IsA("Model") or parent:IsA("BasePart")) then return parent end
+	return nil
 		end
 		local lootMap: { [Instance]: LootEntry } = {}
 local playerMap: { [Player]: PlayerEspEntry } = {}
@@ -210,18 +234,6 @@ end
 local espLayer: Folder = Instance.new("Folder")
 espLayer.Name = "HeistBlox_EspLayer"
 espLayer.Parent = getGuiParent()
-
-local function getBasePart(inst: Instance): BasePart?
-	if inst:IsA("BasePart") then return inst end
-	local container: Instance? = if inst:IsA("Model") then inst else inst.Parent
-	if container and container:IsA("BasePart") then return container end
-	if container and container:IsA("Model") then
-		if container.PrimaryPart then return container.PrimaryPart end
-		local p: Instance? = container:FindFirstChildWhichIsA("BasePart", true)
-		return if p and p:IsA("BasePart") then p else nil
-	end
-	return nil
-end
 
 local function clearLootEsp(): ()
 	for inst: Instance, entry: LootEntry in pairs(lootMap) do
@@ -251,68 +263,57 @@ local function makeHighlight(adornee: Instance, color: Color3, name: string): Hi
 	hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
 	hl.Parent = espLayer
 	return hl
-				end
-				local function createPlayerVisuals(
-	char: Model,
-	headOrRoot: BasePart,
-	rootPart: BasePart,
-	plr: Player,
-	role: TeamRole
-): PlayerEspEntry
-	local roleColor: Color3 = getRoleColor(role)
-	local equipColor: Color3 = getEquipColorByRole(role)
-	local hl: Highlight = makeHighlight(char, roleColor, "RoleHL_" .. plr.Name)
-
-	local topBb: BillboardGui = Instance.new("BillboardGui")
-	topBb.Name = "RoleTopBB_" .. plr.Name
-	topBb.Adornee = headOrRoot
-	topBb.Size = UDim2.fromOffset(230, 24)
-	topBb.StudsOffset = Vector3.new(0, 2.6, 0)
-	topBb.AlwaysOnTop = true
-	topBb.Parent = espLayer
-
-	local nameLbl: TextLabel = Instance.new("TextLabel")
-	nameLbl.Name = "PlayerName"
-	nameLbl.Size = UDim2.fromScale(1, 1)
-	nameLbl.BackgroundTransparency = 1
-	nameLbl.Text = "[" .. role .. "] " .. plr.DisplayName
-	nameLbl.TextColor3 = roleColor
-	nameLbl.TextStrokeTransparency = 0.15
-	nameLbl.Font = Enum.Font.GothamBold
-	nameLbl.TextSize = 12
-	nameLbl.Parent = topBb
-
-	local underBb: BillboardGui = Instance.new("BillboardGui")
-	underBb.Name = "EquipUnderBB_" .. plr.Name
-	underBb.Adornee = rootPart
-	underBb.Size = UDim2.fromOffset(260, 28)
-	underBb.StudsOffset = Vector3.new(0, -3.2, 0)
-	underBb.AlwaysOnTop = true
-	underBb.Parent = espLayer
-
-	local eqLbl: TextLabel = Instance.new("TextLabel")
-	eqLbl.Name = "EquipInfo"
-	eqLbl.Size = UDim2.fromScale(1, 1)
-	eqLbl.BackgroundTransparency = 1
-	eqLbl.Text = ""
-	eqLbl.TextColor3 = equipColor
-	eqLbl.TextStrokeTransparency = 0.2
-	eqLbl.Font = Enum.Font.GothamSemibold
-	eqLbl.TextSize = 11
-	eqLbl.TextWrapped = true
-	eqLbl.Visible = state.showEquipment
-	eqLbl.Parent = underBb
-
-	return { highlight = hl, topBillboard = topBb, underBillboard = underBb }
 end
 
-local function refreshEsp(): ()
+local function setBillboardText(bb: BillboardGui, text: string, color: Color3): ()
+	local lbl: Instance? = bb:FindFirstChild("Label")
+	if lbl and lbl:IsA("TextLabel") then
+		lbl.Text = text
+		lbl.TextColor3 = color
+	end
+end
+
+local function ensureBillboard(adornee: Instance, name: string, offset: Vector3, size: UDim2): BillboardGui
+	local existing: Instance? = espLayer:FindFirstChild(name)
+	if existing and existing:IsA("BillboardGui") then
+		existing.Adornee = adornee
+		existing.StudsOffset = offset
+		existing.MaxDistance = TEXT_SHOW_DISTANCE
+		return existing
+	end
+
+	local bb: BillboardGui = Instance.new("BillboardGui")
+	bb.Name = name
+	bb.Adornee = adornee
+	bb.Size = size
+	bb.StudsOffset = offset
+	bb.MaxDistance = TEXT_SHOW_DISTANCE
+	bb.AlwaysOnTop = false
+	bb.Parent = espLayer
+
+	local lbl: TextLabel = Instance.new("TextLabel")
+	lbl.Name = "Label"
+	lbl.Size = UDim2.fromScale(1, 1)
+	lbl.BackgroundTransparency = 1
+	lbl.TextStrokeTransparency = 0.25
+	lbl.Font = Enum.Font.GothamBold
+	lbl.TextSize = 11
+	lbl.TextWrapped = true
+	lbl.Parent = bb
+
+	return bb
+		end
+		local function refreshEsp(): ()
 	camera = workspace.CurrentCamera or camera
 	local myChar: Model? = localPlayer.Character
 	local myRoot: BasePart? = if myChar then (myChar:FindFirstChild("HumanoidRootPart") :: BasePart?) else nil
 	local myPos: Vector3 = if myRoot then myRoot.Position else (if camera then camera.CFrame.Position else Vector3.zero)
 
 	clearPlayerEsp()
+	clearLootEsp()
+
+	local labelsShown: number = 0
+
 	if state.playerEspEnabled then
 		for _, plr: Player in ipairs(Players:GetPlayers()) do
 			if plr ~= localPlayer and plr.Character then
@@ -326,40 +327,47 @@ local function refreshEsp(): ()
 					local dist: number = math.floor((root.Position - myPos).Magnitude)
 					if dist <= state.maxEspDistance then
 						local role: TeamRole = detectTeamRole(plr)
-						local entry: PlayerEspEntry = createPlayerVisuals(char, anchor, root, plr, role)
+						local rColor: Color3 = getRoleColor(role)
+						local eColor: Color3 = getEquipColorByRole(role)
+						local hl: Highlight = makeHighlight(char, rColor, "RoleHL_" .. plr.Name)
 
-						if entry.topBillboard then
-							local nameLbl: TextLabel? = entry.topBillboard:FindFirstChild("PlayerName") :: TextLabel?
-							if nameLbl then
-								nameLbl.Text = "[" .. role .. "] " .. plr.DisplayName .. " (" .. tostring(dist) .. "m)"
-								nameLbl.TextColor3 = getRoleColor(role)
+						local topBb: BillboardGui? = nil
+						local underBb: BillboardGui? = nil
+
+						if dist <= TEXT_SHOW_DISTANCE and labelsShown < MAX_BILLBOARDS_PER_PASS then
+							labelsShown += 1
+							topBb = ensureBillboard(anchor, "RoleTop_" .. plr.Name, Vector3.new(0, 2.4, 0), UDim2.fromOffset(190, 20))
+							if topBb then
+								setBillboardText(topBb, "[" .. role .. "] " .. plr.DisplayName .. " (" .. tostring(dist) .. "m)", rColor)
+							end
+
+							if state.showEquipment then
+								underBb = ensureBillboard(root, "RoleGear_" .. plr.Name, Vector3.new(0, -2.8, 0), UDim2.fromOffset(220, 22))
+								if underBb then
+									setBillboardText(underBb, getPlayerEquipmentSummary(plr), eColor)
+								end
 							end
 						end
 
-						if entry.underBillboard then
-							local eqLbl: TextLabel? = entry.underBillboard:FindFirstChild("EquipInfo") :: TextLabel?
-							if eqLbl then
-								eqLbl.Visible = state.showEquipment
-								eqLbl.TextColor3 = getEquipColorByRole(role)
-								eqLbl.Text = if state.showEquipment then getPlayerEquipmentSummary(plr) else ""
-							end
-						end
-
-						playerMap[plr] = entry
+						playerMap[plr] = { highlight = hl, topBillboard = topBb, underBillboard = underBb }
 					end
 				end
 			end
 		end
 	end
 
-	clearLootEsp()
 	if state.lootEspEnabled then
 		for _, desc: Instance in ipairs(workspace:GetDescendants()) do
+			if labelsShown >= MAX_BILLBOARDS_PER_PASS then
+				break
+			end
 			if desc:IsA("Model") or desc:IsA("BasePart") then
 				local lootName: string? = matchWikiLoot(desc.Name)
-				local part: BasePart? = if lootName then getBasePart(desc) else nil
-				if lootName and part then
-					local dist: number = math.floor((part.Position - myPos).Magnitude)
+				local worldPos: Vector3? = if lootName then getWorldPosition(desc) else nil
+				local adornee: Instance? = if lootName then getAdorneeInstance(desc) else nil
+
+				if lootName and worldPos and adornee then
+					local dist: number = math.floor((worldPos - myPos).Magnitude)
 					if dist <= state.maxEspDistance then
 						local lColor: Color3 = if string.find(lootName, "Diamond")
 							then Color3.fromRGB(80, 235, 255)
@@ -369,24 +377,16 @@ local function refreshEsp(): ()
 							then Color3.fromRGB(205, 215, 230)
 							else Color3.fromRGB(80, 240, 140)
 
-						local hl: Highlight = makeHighlight(desc, lColor, "LootHL")
-						local bb: BillboardGui = Instance.new("BillboardGui")
-						bb.Name = "LootBB"
-						bb.Adornee = part
-						bb.Size = UDim2.fromOffset(160, 24)
-						bb.StudsOffset = Vector3.new(0, 1.5, 0)
-						bb.AlwaysOnTop = true
-						bb.Parent = espLayer
+						local hl: Highlight = makeHighlight(adornee, lColor, "LootHL")
+						local bb: BillboardGui? = nil
 
-						local txt: TextLabel = Instance.new("TextLabel")
-						txt.Size = UDim2.fromScale(1, 1)
-						txt.BackgroundTransparency = 1
-						txt.Text = lootName .. " [" .. tostring(dist) .. "m]"
-						txt.TextColor3 = lColor
-						txt.TextStrokeTransparency = 0.2
-						txt.Font = Enum.Font.GothamBold
-						txt.TextSize = 12
-						txt.Parent = bb
+						if dist <= TEXT_SHOW_DISTANCE then
+							labelsShown += 1
+							bb = ensureBillboard(adornee, "LootBB_" .. tostring(labelsShown), Vector3.new(0, 1.2, 0), UDim2.fromOffset(130, 18))
+							if bb then
+								setBillboardText(bb, lootName .. " [" .. tostring(dist) .. "m]", lColor)
+							end
+						end
 
 						lootMap[desc] = { highlight = hl, billboard = bb }
 					end
@@ -394,27 +394,17 @@ local function refreshEsp(): ()
 			end
 		end
 	end
-										end
-										local function canAutoAimTarget(myRole: TeamRole, targetPlr: Player, targetRole: TeamRole): boolean
-	if targetPlr == localPlayer then
-		return false
-	end
-	if myRole == "Civilian" or targetRole == "Civilian" then
-		return false
-	end
-	if myRole == "Criminal" then
-		return targetRole == "Police"
-	end
-	if myRole == "Police" then
-		return targetRole == "Criminal"
-	end
+								end
+								local function canAutoAimTarget(myRole: TeamRole, targetPlr: Player, targetRole: TeamRole): boolean
+	if targetPlr == localPlayer then return false end
+	if myRole == "Civilian" or targetRole == "Civilian" then return false end
+	if myRole == "Criminal" then return targetRole == "Police" end
+	if myRole == "Police" then return targetRole == "Criminal" end
 	return targetRole == "Criminal" or targetRole == "Police"
 end
 
 local function hasLineOfSight(origin: Vector3, targetPart: BasePart, targetChar: Model): boolean
-	if not state.wallCheckEnabled then
-		return true
-	end
+	if not state.wallCheckEnabled then return true end
 
 	local params: RaycastParams = RaycastParams.new()
 	params.FilterType = Enum.RaycastFilterType.Exclude
@@ -427,23 +417,17 @@ local function hasLineOfSight(origin: Vector3, targetPart: BasePart, targetChar:
 
 	local dir: Vector3 = targetPart.Position - origin
 	local result: RaycastResult? = workspace:Raycast(origin, dir, params)
-	if not result then
-		return true
-	end
+	if not result then return true end
 	return result.Instance:IsDescendantOf(targetChar)
 end
 
 local function findBestEnemyTarget(): BasePart?
 	camera = workspace.CurrentCamera or camera
 	local activeCam: Camera? = camera
-	if not activeCam then
-		return nil
-	end
+	if not activeCam then return nil end
 
 	local myRole: TeamRole = detectTeamRole(localPlayer)
-	if myRole == "Civilian" then
-		return nil
-	end
+	if myRole == "Civilian" then return nil end
 
 	local camPos: Vector3 = activeCam.CFrame.Position
 	local screenCenter: Vector2 = Vector2.new(activeCam.ViewportSize.X * 0.5, activeCam.ViewportSize.Y * 0.5)
@@ -480,27 +464,21 @@ local function findBestEnemyTarget(): BasePart?
 end
 
 local function stepAutoAim(): ()
-	if not state.aimbotEnabled then
-		return
-	end
+	if not state.aimbotEnabled then return end
 	camera = workspace.CurrentCamera or camera
 	local activeCam: Camera? = camera
-	if not activeCam then
-		return
-	end
+	if not activeCam then return end
 
 	local targetPart: BasePart? = findBestEnemyTarget()
-	if not targetPart then
-		return
-	end
+	if not targetPart then return end
 
 	local currentCf: CFrame = activeCam.CFrame
 	local desiredCf: CFrame = CFrame.lookAt(currentCf.Position, targetPart.Position)
 	local alpha: number = math.clamp(state.aimSmoothness, 0.05, 1)
 	activeCam.CFrame = currentCf:Lerp(desiredCf, alpha)
-										end
-										local screenGui: ScreenGui = Instance.new("ScreenGui")
-screenGui.Name = "HeistBlox_V4Gui"
+								end
+								local screenGui: ScreenGui = Instance.new("ScreenGui")
+screenGui.Name = "HeistBlox_V5Gui"
 screenGui.ResetOnSpawn = false
 screenGui.IgnoreGuiInset = true
 screenGui.DisplayOrder = 1000
@@ -680,7 +658,7 @@ end
 
 local espControls: Frame = buildList(cardA, "ROLE & LOOT ESP")
 local aimControls: Frame = buildList(cardB, "SAFE AIM & RANGE")
-										type SearchEntry = { label: string, frame: Frame }
+								type SearchEntry = { label: string, frame: Frame }
 local searchableRows: { SearchEntry } = {}
 
 local function addToggle(parent: Frame, text: string, initVal: boolean, order: number, cb: (boolean) -> ()): ()
@@ -803,7 +781,8 @@ table.insert(connections, searchBox:GetPropertyChangedSignal("Text"):Connect(fun
 		entry.frame.Visible = (q == "" or string.find(entry.label, q, 1, true) ~= nil)
 	end
 end))
-														local hpCube: TextButton = Instance.new("TextButton")
+
+local hpCube: TextButton = Instance.new("TextButton")
 hpCube.Name = "HP_Cube"
 hpCube.Size = UDim2.fromOffset(52, 52)
 hpCube.Position = UDim2.fromScale(0.05, 0.2)
@@ -876,42 +855,7 @@ toHpBtn.MouseButton1Click:Connect(function()
 	hpCube.Visible = true
 end)
 
-local categories: { string } = { "Visuals", "Loot", "Aimbot" }
-local catButtons: { [string]: TextButton } = {}
-
-local function selectCategory(catName: string): ()
-	state.activeCategory = catName
-	titleTxt.Text = catName
-	for name: string, btn: TextButton in pairs(catButtons) do
-		btn.BackgroundColor3 = if name == catName then Color3.fromRGB(45, 54, 74) else Color3.fromRGB(22, 25, 33)
-		btn.TextColor3 = if name == catName then Color3.fromRGB(130, 195, 255) else Color3.fromRGB(175, 184, 200)
-	end
-	if catName == "Loot" then
-		cardA.Position, cardA.Size, cardA.Visible, cardB.Visible = UDim2.fromScale(0, 0), UDim2.new(1, 0, 1, 0), true, false
-	elseif catName == "Aimbot" then
-		cardB.Position, cardB.Size, cardB.Visible, cardA.Visible = UDim2.fromScale(0, 0), UDim2.new(1, 0, 1, 0), true, false
-	else
-		cardA.Position, cardA.Size, cardB.Position, cardB.Size = UDim2.fromScale(0, 0), UDim2.new(0.5, -5, 1, 0), UDim2.new(0.5, 5, 0, 0), UDim2.new(0.5, -5, 1, 0)
-		cardA.Visible, cardB.Visible = true, true
-	end
-end
-
-for idx: number, catName: string in ipairs(categories) do
-	local btn: TextButton = Instance.new("TextButton")
-	btn.LayoutOrder = idx
-	btn.Size = UDim2.new(1, 0, 0, 30)
-	btn.BackgroundColor3 = if catName == state.activeCategory then Color3.fromRGB(45, 54, 74) else Color3.fromRGB(22, 25, 33)
-	btn.Text = "  " .. catName
-	btn.TextColor3 = if catName == state.activeCategory then Color3.fromRGB(130, 195, 255) else Color3.fromRGB(175, 184, 200)
-	btn.TextXAlignment = Enum.TextXAlignment.Left
-	btn.Font = Enum.Font.GothamSemibold
-	btn.TextSize = 12
-	btn.Parent = navList
-	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 7)
-	catButtons[catName] = btn
-	btn.MouseButton1Click:Connect(function() selectCategory(catName) end)
-																		end
-																		local function cleanup(): ()
+local function cleanup(): ()
 	for _, c: RBXScriptConnection in ipairs(connections) do
 		c:Disconnect()
 	end
@@ -934,13 +878,13 @@ table.insert(connections, RunService.Heartbeat:Connect(function()
 	roleBadge.TextColor3 = getRoleColor(myRole)
 
 	local now: number = os.clock()
-	if now - lastEspUpdate >= 0.6 then
+	if now - lastEspUpdate >= ESP_REFRESH_INTERVAL then
 		lastEspUpdate = now
 		refreshEsp()
 	end
 end))
 
-env.__HEISTBLOX_V4_CLEANUP = cleanup
+env.__HEISTBLOX_V5_CLEANUP = cleanup
 refreshEsp()
-print("[HEISTBLOX V4] Loaded")
-																			
+print("[HEISTBLOX V5] Loaded")
+													
