@@ -1,32 +1,9 @@
 --!strict
-local envGuard: { [any]: any } = (typeof(getgenv) == "function" and getgenv()) or _G
-
-local function assertOfficialLoader(): boolean
-	local token: any = envGuard.__HB_LOADER_TOKEN
-	local sig: any = envGuard.__HB_LOADER_SIG
-	if type(token) ~= "string" or #token < 8 then
-		warn("[HEISTBLOX] Direct execution blocked: launch via loader.lua.")
-		return false
-	end
-	local expectedSig: string = tostring(game.PlaceId) .. ":" .. tostring(game.JobId) .. ":" .. token
-	if type(sig) ~= "string" or sig ~= expectedSig then
-		warn("[HEISTBLOX] Invalid loader signature.")
-		return false
-	end
-	envGuard.__HB_LOADER_TOKEN = nil
-	envGuard.__HB_LOADER_SIG = nil
-	return true
-end
-
-if not assertOfficialLoader() then
-	return
-end
-
-local Players = game:GetService("Players")
-local RunService = game:GetService("RunService")
-local Lighting = game:GetService("Lighting")
-local TweenService = game:GetService("TweenService")
-local UserInputService = game:GetService("UserInputService")
+local Players: Players = game:GetService("Players")
+local RunService: RunService = game:GetService("RunService")
+local Lighting: Lighting = game:GetService("Lighting")
+local TweenService: TweenService = game:GetService("TweenService")
+local UserInputService: UserInputService = game:GetService("UserInputService")
 
 export type TeamRole = "Criminal" | "Police" | "Civilian" | "None"
 export type TabId = "Visuals" | "Combat" | "Tasks" | "Player"
@@ -54,12 +31,14 @@ export type HubConfig = {
 	maxEspRange: number,
 	collapsed: boolean,
 }
+
 local ESP_INTERVAL: number = 1.4
 local TEXT_MAX_DIST: number = 38
 local MAX_LABELS: number = 14
 
 local localPlayer: Player = Players.LocalPlayer
 local camera: Camera? = workspace.CurrentCamera
+local env: { [any]: any } = (typeof(getgenv) == "function" and getgenv()) or _G
 
 local WIKI_WEAPONS_AND_GADGETS: { string } = {
 	"R-9 MP", "G3LR", "M15-R", "Volkov-M", "Drakov", "Vekt-R",
@@ -97,9 +76,10 @@ local cfg: HubConfig = {
 	collapsed = false,
 }
 
-if typeof(envGuard.__HEISTBLOX_SCRIPT_CLEANUP) == "function" then
-	pcall(envGuard.__HEISTBLOX_SCRIPT_CLEANUP)
+if typeof(env.__HEISTBLOX_SCRIPT_CLEANUP) == "function" then
+	pcall(env.__HEISTBLOX_SCRIPT_CLEANUP)
 end
+
 local function norm(s: string): string
 	return string.lower(string.gsub(s, "[%s_%-]", ""))
 end
@@ -162,6 +142,7 @@ local function getGearColor(role: TeamRole): Color3
 	if role == "Civilian" then return Color3.fromRGB(255, 236, 145) end
 	return Color3.fromRGB(208, 216, 230)
 end
+
 local function matchFromList(objName: string, list: { string }): string?
 	local nObj: string = norm(objName)
 	if #nObj < 2 then return nil end
@@ -291,8 +272,9 @@ local function makeBillboard(adornee: Instance, offset: Vector3, size: UDim2, te
 	lbl.TextWrapped = true
 	lbl.Parent = bb
 	return bb
-	end
-	local function refreshEsp(): ()
+end
+
+local function refreshEsp(): ()
 	camera = workspace.CurrentCamera or camera
 	local myChar: Model? = localPlayer.Character
 	local myRoot: BasePart? = if myChar then (myChar:FindFirstChild("HumanoidRootPart") :: BasePart?) else nil
@@ -367,8 +349,9 @@ local function makeBillboard(adornee: Instance, offset: Vector3, size: UDim2, te
 			end
 		end
 	end
-								end
-								local function canTargetRole(myRole: TeamRole, targetPlr: Player, targetRole: TeamRole): boolean
+end
+
+local function canTargetRole(myRole: TeamRole, targetPlr: Player, targetRole: TeamRole): boolean
 	if targetPlr == localPlayer then return false end
 	if myRole == "Civilian" or targetRole == "Civilian" then return false end
 	if myRole == "Criminal" then return targetRole == "Police" end
@@ -626,7 +609,8 @@ rolePill.TextXAlignment = Enum.TextXAlignment.Left
 rolePill.Font = Enum.Font.GothamBold
 rolePill.TextSize = 11
 rolePill.Parent = profileCard
-												local rightArea: Frame = Instance.new("Frame")
+
+local rightArea: Frame = Instance.new("Frame")
 rightArea.Size = UDim2.new(1, -196, 1, -12)
 rightArea.Position = UDim2.fromOffset(190, 6)
 rightArea.BackgroundTransparency = 1
@@ -708,8 +692,9 @@ for _, id: TabId in ipairs({ "Visuals", "Combat", "Tasks", "Player" }) do
 	gl.SortOrder = Enum.SortOrder.LayoutOrder
 	gl.Parent = page
 	tabPages[id] = page
-												end
-												type SearchNode = { queryKey: string, card: Frame, tab: TabId }
+end
+
+type SearchNode = { queryKey: string, card: Frame, tab: TabId }
 local searchNodes: { SearchNode } = {}
 
 local function createToggleCard(tab: TabId, title: string, desc: string, initState: boolean, order: number, callback: (boolean) -> ()): ()
@@ -781,8 +766,9 @@ local function createToggleCard(tab: TabId, title: string, desc: string, initSta
 	end)
 
 	table.insert(searchNodes, { queryKey = string.lower(title .. " " .. desc), card = card, tab = tab })
-																				end
-																				local function createSliderCard(tab: TabId, title: string, minVal: number, maxVal: number, initVal: number, suffix: string, order: number, onChange: (number) -> ()): ()
+end
+
+local function createSliderCard(tab: TabId, title: string, minVal: number, maxVal: number, initVal: number, suffix: string, order: number, onChange: (number) -> ()): ()
 	local current: number = initVal
 	local card: Frame = Instance.new("Frame")
 	card.LayoutOrder = order
@@ -861,8 +847,9 @@ local function createToggleCard(tab: TabId, title: string, desc: string, initSta
 	end))
 
 	table.insert(searchNodes, { queryKey = string.lower(title), card = card, tab = tab })
-																				end
-																				createToggleCard("Visuals", "Role Highlights", "Crimson, Blue & Yellow outlines", cfg.roleEsp, 1, function(v: boolean) cfg.roleEsp = v refreshEsp() end)
+end
+
+createToggleCard("Visuals", "Role Highlights", "Crimson, Blue & Yellow outlines", cfg.roleEsp, 1, function(v: boolean) cfg.roleEsp = v refreshEsp() end)
 createToggleCard("Visuals", "Gear Under Player", "Wiki weapons & gadgets below feet", cfg.gearUnderPlayer, 2, function(v: boolean) cfg.gearUnderPlayer = v refreshEsp() end)
 createToggleCard("Visuals", "Wiki Loot ESP", "Cash, Watches, Keycards & Paintings", cfg.lootEsp, 3, function(v: boolean) cfg.lootEsp = v refreshEsp() end)
 createSliderCard("Visuals", "ESP Max Distance", 50, 800, cfg.maxEspRange, "m", 4, function(v: number) cfg.maxEspRange = v refreshEsp() end)
@@ -922,8 +909,9 @@ for idx: number, id: TabId in ipairs({ "Visuals", "Combat", "Tasks", "Player" })
 	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 8)
 	navButtons[id] = btn
 	btn.MouseButton1Click:Connect(function() switchTab(id) end)
-																								end
-																								table.insert(connections, searchBox:GetPropertyChangedSignal("Text"):Connect(function()
+end
+
+table.insert(connections, searchBox:GetPropertyChangedSignal("Text"):Connect(function()
 	local q: string = string.lower(searchBox.Text)
 	if q == "" then
 		for _, node: SearchNode in ipairs(searchNodes) do
@@ -978,87 +966,4 @@ hpGrad.Parent = hpStroke
 local dragging: boolean = false
 local moved: boolean = false
 local dragStart: Vector2 = Vector2.zero
-local cubeStart: UDim2 = hpCube.Position
-
-table.insert(connections, hpCube.InputBegan:Connect(function(inp: InputObject)
-	if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
-		dragging = true
-		moved = false
-		dragStart = Vector2.new(inp.Position.X, inp.Position.Y)
-		cubeStart = hpCube.Position
-	end
-end))
-
-table.insert(connections, UserInputService.InputChanged:Connect(function(inp: InputObject)
-	if not dragging then return end
-	if inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch then
-		local d: Vector2 = Vector2.new(inp.Position.X, inp.Position.Y) - dragStart
-		if d.Magnitude >= 8 then moved = true end
-		if moved then
-			hpCube.Position = UDim2.new(cubeStart.X.Scale, cubeStart.X.Offset + d.X, cubeStart.Y.Scale, cubeStart.Y.Offset + d.Y)
-		end
-	end
-end))
-
-table.insert(connections, hpCube.InputEnded:Connect(function(inp: InputObject)
-	if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
-		if dragging and not moved then
-			cfg.collapsed = false
-			mainWin.Visible = true
-			hpCube.Visible = false
-		end
-		dragging = false
-		moved = false
-	end
-end))
-
-hpBtn.MouseButton1Click:Connect(function()
-	cfg.collapsed = true
-	mainWin.Visible = false
-	hpCube.Visible = true
-end)
-
-local function cleanup(): ()
-	for _, c: RBXScriptConnection in ipairs(connections) do
-		c:Disconnect()
-	end
-	table.clear(connections)
-	clearAllEsp()
-	cfg.speedBoost = false
-	cfg.fullbright = false
-	applyPlayerMods()
-	Lighting.GlobalShadows = true
-	pcall(function() espContainer:Destroy() end)
-	pcall(function() screenGui:Destroy() end)
-end
-
-closeBtn.MouseButton1Click:Connect(cleanup)
-
-table.insert(connections, RunService.RenderStepped:Connect(function(dt: number)
-	stepAutoAim()
-	if hpCube.Visible then
-		hpGrad.Rotation = (hpGrad.Rotation + 90 * dt) % 360
-	end
-end))
-
-table.insert(connections, RunService.Heartbeat:Connect(function()
-	local myRole: TeamRole = detectRole(localPlayer)
-	local rCol: Color3 = getRoleColor(myRole)
-	rolePill.Text = if myRole == "Civilian" then "Civilian (Aim OFF)" else ("Role: " .. myRole)
-	rolePill.TextColor3 = rCol
-	roleDot.BackgroundColor3 = rCol
-
-	applyPlayerMods()
-	stepAutoInteract()
-
-	local now: number = os.clock()
-	if now - lastEspTick >= ESP_INTERVAL then
-		lastEspTick = now
-		refreshEsp()
-	end
-end))
-
-envGuard.__HEISTBLOX_SCRIPT_CLEANUP = cleanup
-refreshEsp()
-pushToast("HEISTBLOX Pro Ready", PALETTE.accentBlue)
-																									
+local cubeStart: U
