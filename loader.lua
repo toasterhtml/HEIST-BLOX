@@ -57,9 +57,7 @@ end
 
 local function verifyPlatBoostKey(userKey: string): boolean
 	local trimmed: string = string.gsub(userKey, "%s+", "")
-	if #trimmed < 4 then
-		return false
-	end
+	if #trimmed < 4 then return false end
 
 	local fileCfg: PlatBoostConfig? = readSecretFile()
 	local serviceId: string = if fileCfg then fileCfg.serviceId else DEFAULT_SERVICE_ID
@@ -71,28 +69,20 @@ local function verifyPlatBoostKey(userKey: string): boolean
 		key = trimmed,
 		hwid = tostring(localPlayer.UserId),
 	})
-
-	if not okHttp or #rawBody == 0 then
-		return false
-	end
+	if not okHttp or #rawBody == 0 then return false end
 
 	local okDec: boolean, decoded: any = pcall(function()
 		return HttpService:JSONDecode(rawBody)
 	end)
-
 	if okDec and type(decoded) == "table" then
-		if decoded.valid == true or decoded.success == true then
-			return true
-		end
+		if decoded.valid == true or decoded.success == true then return true end
 		if type(decoded.data) == "table" and (decoded.data.valid == true or decoded.data.active == true) then
 			return true
 		end
 	end
-
 	return false
-end
-
-local function loadCachedKey(): string
+		end
+		local function loadCachedKey(): string
 	if typeof(isfile) == "function" and typeof(readfile) == "function" then
 		local okE: boolean, ex: any = pcall(isfile, KEY_CACHE_FILE)
 		if okE and ex == true then
@@ -112,7 +102,7 @@ local function saveCachedKey(k: string): ()
 end
 
 local function launchProtectedMain(): ()
-	local token: string = HttpService:GenerateGUID(false) .. "_1796554971"
+	local token: string = HttpService:GenerateGUID(false) .. "___BUILD_TOKEN__"
 	envLoader.__HB_LOADER_TOKEN = token
 	envLoader.__HB_LOADER_SIG = tostring(game.PlaceId) .. ":" .. token
 
@@ -213,4 +203,4 @@ verifyBtn.MouseButton1Click:Connect(function()
 		status.TextColor3 = Color3.fromRGB(255, 80, 95)
 	end
 end)
-      
+			
