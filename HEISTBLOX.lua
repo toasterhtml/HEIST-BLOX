@@ -1,75 +1,89 @@
 --!strict
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
+local Lighting = game:GetService("Lighting")
+local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 
 export type TeamRole = "Criminal" | "Police" | "Civilian" | "None"
+export type TabId = "Visuals" | "Combat" | "Tasks" | "Player"
 
-export type LootEntry = {
-	instance: Instance,
-	highlight: Highlight?,
-	billboard: BillboardGui?,
-}
-
-export type PlayerEspEntry = {
+export type EspRecord = {
 	highlight: Highlight?,
 	topBillboard: BillboardGui?,
 	underBillboard: BillboardGui?,
 }
 
-export type HeistState = {
-	activeCategory: string,
-	lootEspEnabled: boolean,
-	playerEspEnabled: boolean,
-	showEquipment: boolean,
-	aimbotEnabled: boolean,
-	wallCheckEnabled: boolean,
-	aimSmoothness: number,
-	maxEspDistance: number,
+export type HubConfig = {
+	activeTab: TabId,
+	roleEsp: boolean,
+	gearUnderPlayer: boolean,
+	lootEsp: boolean,
+	taskVaultEsp: boolean,
+	autoAim: boolean,
+	wallCheck: boolean,
+	aimSmooth: number,
+	autoInteract: boolean,
+	interactRange: number,
+	speedBoost: boolean,
+	walkSpeed: number,
+	fullbright: boolean,
+	maxEspRange: number,
 	collapsed: boolean,
 }
 
-local ESP_REFRESH_INTERVAL: number = 1.5
-local TEXT_SHOW_DISTANCE: number = 35
-local MAX_BILLBOARDS_PER_PASS: number = 12
+local ESP_INTERVAL: number = 1.4
+local TEXT_MAX_DIST: number = 38
+local MAX_LABELS: number = 14
+
 local localPlayer: Player = Players.LocalPlayer
 local camera: Camera? = workspace.CurrentCamera
 
-local WIKI_LOOT_ITEMS: { string } = {
+local WIKI_WEAPONS_AND_GADGETS: { string } = {
+	"R-9 MP", "G3LR", "M15-R", "Volkov-M", "Drakov", "Vekt-R",
+	"M9", "HK MP7", "MP7", "Deagle", "M4A4",
+	"Drone", "Alarm", "Breaching Charge", "Smoke Grenade",
+	"Incendiary Grenade", "Barricade", "Tactical Shield", "Medkit",
+}
+
+local WIKI_LOOT_NAMES: { string } = {
 	"Loose Cash", "Diamond Watch", "Silver Watch", "Golden Watch",
 	"Watch", "Cash", "Money", "Gold", "Diamond", "Jewel",
-	"Safe", "Vault", "ATM", "Cash Register", "Briefcase",
-	"Laptop", "Phone", "Server", "Painting", "Keycard",
+	"Briefcase", "Painting", "Server", "Laptop", "Keycard",
 }
 
-local WIKI_EQUIPMENT_ITEMS: { string } = {
-	"M9", "M9 Pistol", "HK MP7", "MP7", "Pistol", "Rifle",
-	"Shotgun", "SMG", "Barricade", "Drone", "Alarm",
-	"Breaching Charge", "Smoke Grenade", "Incendiary Grenade",
-	"Grenade", "Medkit", "Armor", "Keycard",
+local WIKI_TASK_AND_VAULT_NAMES: { string } = {
+	"Vault", "Safe", "Brew", "Task", "Computer", "Terminal",
+	"Generator", "Switch", "Fuse", "Drill", "Register", "ATM",
 }
 
-local state: HeistState = {
-	activeCategory = "Visuals",
-	lootEspEnabled = false,
-	playerEspEnabled = true,
-	showEquipment = true,
-	aimbotEnabled = false,
-	wallCheckEnabled = true,
-	aimSmoothness = 0.25,
-	maxEspDistance = 250,
+local cfg: HubConfig = {
+	activeTab = "Visuals",
+	roleEsp = true,
+	gearUnderPlayer = true,
+	lootEsp = false,
+	taskVaultEsp = false,
+	autoAim = false,
+	wallCheck = true,
+	aimSmooth = 0.25,
+	autoInteract = false,
+	interactRange = 14,
+	speedBoost = false,
+	walkSpeed = 24,
+	fullbright = false,
+	maxEspRange = 250,
 	collapsed = false,
 }
 
 local env: { [any]: any } = (typeof(getgenv) == "function" and getgenv()) or _G
-if typeof(env.__HEISTBLOX_V5_CLEANUP) == "function" then
-	pcall(env.__HEISTBLOX_V5_CLEANUP)
+if typeof(env.__HEISTBLOX_V7_CLEANUP) == "function" then
+	pcall(env.__HEISTBLOX_V7_CLEANUP)
 end
-local function normalizeToken(str: string): string
-	return string.lower(string.gsub(str, "[%s_%-]", ""))
+local function norm(s: string): string
+	return string.lower(string.gsub(s, "[%s_%-]", ""))
 end
 
-local function matchRoleText(raw: string): TeamRole?
+local function parseRoleString(raw: string): TeamRole?
 	local s: string = string.lower(raw)
 	if string.find(s, "crim", 1, true) or string.find(s, "rob", 1, true) or string.find(s, "hostile", 1, true) then
 		return "Criminal"
@@ -83,24 +97,22 @@ local function matchRoleText(raw: string): TeamRole?
 	return nil
 end
 
-local function scanRoleSource(inst: Instance?): TeamRole?
-	if not inst then
-		return nil
-	end
+local function scanInstanceForRole(inst: Instance?): TeamRole?
+	if not inst then return nil end
 	for k: string, v: any in pairs(inst:GetAttributes()) do
 		local lk: string = string.lower(k)
 		if (string.find(lk, "team", 1, true) or string.find(lk, "role", 1, true) or string.find(lk, "class", 1, true) or string.find(lk, "side", 1, true))
 			and type(v) == "string"
 		then
-			local r: TeamRole? = matchRoleText(v)
+			local r: TeamRole? = parseRoleString(v)
 			if r then return r end
 		end
 	end
-	for _, desc: Instance in ipairs(inst:GetDescendants()) do
-		if desc:IsA("StringValue") then
-			local dn: string = string.lower(desc.Name)
+	for _, d: Instance in ipairs(inst:GetDescendants()) do
+		if d:IsA("StringValue") then
+			local dn: string = string.lower(d.Name)
 			if string.find(dn, "team", 1, true) or string.find(dn, "role", 1, true) or string.find(dn, "class", 1, true) then
-				local r: TeamRole? = matchRoleText(desc.Value)
+				local r: TeamRole? = parseRoleString(d.Value)
 				if r then return r end
 			end
 		end
@@ -108,213 +120,171 @@ local function scanRoleSource(inst: Instance?): TeamRole?
 	return nil
 end
 
-local function detectTeamRole(plr: Player): TeamRole
+local function detectRole(plr: Player): TeamRole
 	if plr.Team then
-		local rTeam: TeamRole? = matchRoleText(plr.Team.Name)
-		if rTeam then return rTeam end
+		local r: TeamRole? = parseRoleString(plr.Team.Name)
+		if r then return r end
 	end
-	return scanRoleSource(plr) or scanRoleSource(plr.Character) or "None"
+	return scanInstanceForRole(plr) or scanInstanceForRole(plr.Character) or "None"
 end
 
 local function getRoleColor(role: TeamRole): Color3
-	if role == "Criminal" then return Color3.fromRGB(255, 55, 65) end
-	if role == "Police" then return Color3.fromRGB(55, 145, 255) end
-	if role == "Civilian" then return Color3.fromRGB(240, 215, 75) end
-	return Color3.fromRGB(175, 182, 196)
+	if role == "Criminal" then return Color3.fromRGB(255, 65, 82) end
+	if role == "Police" then return Color3.fromRGB(64, 156, 255) end
+	if role == "Civilian" then return Color3.fromRGB(250, 214, 72) end
+	return Color3.fromRGB(168, 178, 196)
 end
 
-local function getEquipColorByRole(role: TeamRole): Color3
-	if role == "Criminal" then return Color3.fromRGB(255, 125, 135) end
-	if role == "Police" then return Color3.fromRGB(125, 200, 255) end
-	if role == "Civilian" then return Color3.fromRGB(255, 235, 135) end
-	return Color3.fromRGB(210, 216, 228)
+local function getGearColor(role: TeamRole): Color3
+	if role == "Criminal" then return Color3.fromRGB(255, 145, 155) end
+	if role == "Police" then return Color3.fromRGB(140, 208, 255) end
+	if role == "Civilian" then return Color3.fromRGB(255, 236, 145) end
+	return Color3.fromRGB(208, 216, 230)
 end
-local function matchWikiLoot(objName: string): string?
-	local normObj: string = normalizeToken(objName)
-	if #normObj < 2 then return nil end
-	for _, itemName: string in ipairs(WIKI_LOOT_ITEMS) do
-		local normTarget: string = normalizeToken(itemName)
-		if normObj == normTarget or string.find(normObj, normTarget, 1, true) ~= nil then
-			return itemName
+
+local function matchFromList(objName: string, list: { string }): string?
+	local nObj: string = norm(objName)
+	if #nObj < 2 then return nil end
+	for _, entry: string in ipairs(list) do
+		local nEntry: string = norm(entry)
+		if nObj == nEntry or string.find(nObj, nEntry, 1, true) ~= nil then
+			return entry
 		end
 	end
 	return nil
 end
 
-local function matchWikiEquipment(itemName: string): string
-	local normItem: string = normalizeToken(itemName)
-	for _, wikiGear: string in ipairs(WIKI_EQUIPMENT_ITEMS) do
-		local normGear: string = normalizeToken(wikiGear)
-		if normItem == normGear or string.find(normItem, normGear, 1, true) ~= nil then
-			return wikiGear
-		end
+local function pushUnique(arr: { string }, val: string): ()
+	for _, x: string in ipairs(arr) do
+		if x == val then return end
 	end
-	return itemName
+	table.insert(arr, val)
 end
 
-local function pushUnique(list: { string }, value: string): ()
-	for _, v: string in ipairs(list) do
-		if v == value then return end
-	end
-	table.insert(list, value)
-end
-
-local function getPlayerEquipmentSummary(plr: Player): string
+local function getPlayerGearText(plr: Player): string
 	local char: Model? = plr.Character
-	local equipped: { string } = {}
-	local inv: { string } = {}
+	local hand: { string } = {}
+	local bag: { string } = {}
 
 	if char then
-		for _, child: Instance in ipairs(char:GetChildren()) do
-			if child:IsA("Tool") then
-				pushUnique(equipped, matchWikiEquipment(child.Name))
+		for _, ch: Instance in ipairs(char:GetChildren()) do
+			if ch:IsA("Tool") then
+				pushUnique(hand, matchFromList(ch.Name, WIKI_WEAPONS_AND_GADGETS) or ch.Name)
 			end
 		end
 	end
 
 	local bp: Instance? = plr:FindFirstChildOfClass("Backpack")
 	if bp then
-		for _, item: Instance in ipairs(bp:GetChildren()) do
-			if item:IsA("Tool") then
-				pushUnique(inv, matchWikiEquipment(item.Name))
+		for _, it: Instance in ipairs(bp:GetChildren()) do
+			if it:IsA("Tool") then
+				pushUnique(bag, matchFromList(it.Name, WIKI_WEAPONS_AND_GADGETS) or it.Name)
 			end
 		end
 	end
 
-	for _, folderName: string in ipairs({ "Inventory", "Equipment", "Gear", "Loadout", "Items" }) do
-		local holder: Instance? = plr:FindFirstChild(folderName) or (char and char:FindFirstChild(folderName))
-		if holder then
-			for _, sub: Instance in ipairs(holder:GetDescendants()) do
-				if sub:IsA("Tool") or sub:IsA("StringValue") then
-					local label: string = if sub:IsA("StringValue") and #sub.Value > 0 then sub.Value else sub.Name
-					pushUnique(inv, matchWikiEquipment(label))
-				end
-			end
-		end
+	local parts: { string } = {}
+	table.insert(parts, if #hand > 0 then ("Hand: " .. table.concat(hand, ", ")) else "Hand: None")
+	if #bag > 0 then
+		table.insert(parts, "Bag: " .. table.concat(bag, ", "))
 	end
-
-	local out: { string } = {}
-	table.insert(out, if #equipped > 0 then ("Hand: " .. table.concat(equipped, ", ")) else "Hand: None")
-	if #inv > 0 then
-		table.insert(out, "Bag: " .. table.concat(inv, ", "))
-	end
-	return table.concat(out, " | ")
+	return table.concat(parts, " | ")
 end
 
-local function getWorldPosition(inst: Instance): Vector3?
+local function getWorldPos(inst: Instance): Vector3?
 	if inst:IsA("BasePart") then return inst.Position end
 	if inst:IsA("Model") then return inst:GetPivot().Position end
-	local parent: Instance? = inst.Parent
-	if parent and parent:IsA("BasePart") then return parent.Position end
-	if parent and parent:IsA("Model") then return parent:GetPivot().Position end
+	local p: Instance? = inst.Parent
+	if p and p:IsA("BasePart") then return p.Position end
+	if p and p:IsA("Model") then return p:GetPivot().Position end
 	return nil
 end
 
-local function getAdorneeInstance(inst: Instance): Instance?
+local function getAdornee(inst: Instance): Instance?
 	if inst:IsA("Model") or inst:IsA("BasePart") then return inst end
-	local parent: Instance? = inst.Parent
-	if parent and (parent:IsA("Model") or parent:IsA("BasePart")) then return parent end
+	local p: Instance? = inst.Parent
+	if p and (p:IsA("Model") or p:IsA("BasePart")) then return p end
 	return nil
-		end
-		local lootMap: { [Instance]: LootEntry } = {}
-local playerMap: { [Player]: PlayerEspEntry } = {}
+	end
+	local playerRecords: { [Player]: EspRecord } = {}
+local worldRecords: { [Instance]: EspRecord } = {}
 local connections: { RBXScriptConnection } = {}
-local lastEspUpdate: number = 0
+local lastEspTick: number = 0
+local lastInteractTick: number = 0
 
-local function getGuiParent(): Instance
+local function getGuiRoot(): Instance
 	if typeof(gethui) == "function" then
 		local ok: boolean, hui: any = pcall(gethui)
-		if ok and typeof(hui) == "Instance" then
-			return hui
-		end
+		if ok and typeof(hui) == "Instance" then return hui end
 	end
 	return localPlayer:WaitForChild("PlayerGui")
 end
 
-local espLayer: Folder = Instance.new("Folder")
-espLayer.Name = "HeistBlox_EspLayer"
-espLayer.Parent = getGuiParent()
+local espContainer: Folder = Instance.new("Folder")
+espContainer.Name = "HeistBlox_V7_Esp"
+espContainer.Parent = getGuiRoot()
 
-local function clearLootEsp(): ()
-	for inst: Instance, entry: LootEntry in pairs(lootMap) do
-		if entry.highlight then pcall(function() entry.highlight:Destroy() end) end
-		if entry.billboard then pcall(function() entry.billboard:Destroy() end) end
-		lootMap[inst] = nil
+local function clearRecord(rec: EspRecord): ()
+	if rec.highlight then pcall(function() rec.highlight:Destroy() end) end
+	if rec.topBillboard then pcall(function() rec.topBillboard:Destroy() end) end
+	if rec.underBillboard then pcall(function() rec.underBillboard:Destroy() end) end
+end
+
+local function clearAllEsp(): ()
+	for k: Player, rec: EspRecord in pairs(playerRecords) do
+		clearRecord(rec)
+		playerRecords[k] = nil
+	end
+	for k: Instance, rec: EspRecord in pairs(worldRecords) do
+		clearRecord(rec)
+		worldRecords[k] = nil
 	end
 end
 
-local function clearPlayerEsp(): ()
-	for plr: Player, entry: PlayerEspEntry in pairs(playerMap) do
-		if entry.highlight then pcall(function() entry.highlight:Destroy() end) end
-		if entry.topBillboard then pcall(function() entry.topBillboard:Destroy() end) end
-		if entry.underBillboard then pcall(function() entry.underBillboard:Destroy() end) end
-		playerMap[plr] = nil
-	end
-end
-
-local function makeHighlight(adornee: Instance, color: Color3, name: string): Highlight
+local function makeHighlight(adornee: Instance, color: Color3): Highlight
 	local hl: Highlight = Instance.new("Highlight")
-	hl.Name = name
 	hl.Adornee = adornee
 	hl.FillColor = color
 	hl.OutlineColor = Color3.fromRGB(255, 255, 255)
-	hl.FillTransparency = 0.45
-	hl.OutlineTransparency = 0.05
+	hl.FillTransparency = 0.5
+	hl.OutlineTransparency = 0.08
 	hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-	hl.Parent = espLayer
+	hl.Parent = espContainer
 	return hl
 end
 
-local function setBillboardText(bb: BillboardGui, text: string, color: Color3): ()
-	local lbl: Instance? = bb:FindFirstChild("Label")
-	if lbl and lbl:IsA("TextLabel") then
-		lbl.Text = text
-		lbl.TextColor3 = color
-	end
-end
-
-local function ensureBillboard(adornee: Instance, name: string, offset: Vector3, size: UDim2): BillboardGui
-	local existing: Instance? = espLayer:FindFirstChild(name)
-	if existing and existing:IsA("BillboardGui") then
-		existing.Adornee = adornee
-		existing.StudsOffset = offset
-		existing.MaxDistance = TEXT_SHOW_DISTANCE
-		return existing
-	end
-
+local function makeBillboard(adornee: Instance, offset: Vector3, size: UDim2, text: string, color: Color3): BillboardGui
 	local bb: BillboardGui = Instance.new("BillboardGui")
-	bb.Name = name
 	bb.Adornee = adornee
 	bb.Size = size
 	bb.StudsOffset = offset
-	bb.MaxDistance = TEXT_SHOW_DISTANCE
+	bb.MaxDistance = TEXT_MAX_DIST
 	bb.AlwaysOnTop = false
-	bb.Parent = espLayer
+	bb.Parent = espContainer
 
 	local lbl: TextLabel = Instance.new("TextLabel")
-	lbl.Name = "Label"
 	lbl.Size = UDim2.fromScale(1, 1)
 	lbl.BackgroundTransparency = 1
+	lbl.Text = text
+	lbl.TextColor3 = color
 	lbl.TextStrokeTransparency = 0.25
 	lbl.Font = Enum.Font.GothamBold
 	lbl.TextSize = 11
 	lbl.TextWrapped = true
 	lbl.Parent = bb
-
 	return bb
-		end
-		local function refreshEsp(): ()
+end
+
+local function refreshEsp(): ()
 	camera = workspace.CurrentCamera or camera
 	local myChar: Model? = localPlayer.Character
 	local myRoot: BasePart? = if myChar then (myChar:FindFirstChild("HumanoidRootPart") :: BasePart?) else nil
 	local myPos: Vector3 = if myRoot then myRoot.Position else (if camera then camera.CFrame.Position else Vector3.zero)
 
-	clearPlayerEsp()
-	clearLootEsp()
+	clearAllEsp()
+	local labelCount: number = 0
 
-	local labelsShown: number = 0
-
-	if state.playerEspEnabled then
+	if cfg.roleEsp then
 		for _, plr: Player in ipairs(Players:GetPlayers()) do
 			if plr ~= localPlayer and plr.Character then
 				local char: Model = plr.Character
@@ -325,77 +295,64 @@ local function ensureBillboard(adornee: Instance, name: string, offset: Vector3,
 
 				if anchor and root and (not hum or hum.Health > 0) then
 					local dist: number = math.floor((root.Position - myPos).Magnitude)
-					if dist <= state.maxEspDistance then
-						local role: TeamRole = detectTeamRole(plr)
+					if dist <= cfg.maxEspRange then
+						local role: TeamRole = detectRole(plr)
 						local rColor: Color3 = getRoleColor(role)
-						local eColor: Color3 = getEquipColorByRole(role)
-						local hl: Highlight = makeHighlight(char, rColor, "RoleHL_" .. plr.Name)
-
+						local gColor: Color3 = getGearColor(role)
+						local hl: Highlight = makeHighlight(char, rColor)
 						local topBb: BillboardGui? = nil
 						local underBb: BillboardGui? = nil
 
-						if dist <= TEXT_SHOW_DISTANCE and labelsShown < MAX_BILLBOARDS_PER_PASS then
-							labelsShown += 1
-							topBb = ensureBillboard(anchor, "RoleTop_" .. plr.Name, Vector3.new(0, 2.4, 0), UDim2.fromOffset(190, 20))
-							if topBb then
-								setBillboardText(topBb, "[" .. role .. "] " .. plr.DisplayName .. " (" .. tostring(dist) .. "m)", rColor)
-							end
-
-							if state.showEquipment then
-								underBb = ensureBillboard(root, "RoleGear_" .. plr.Name, Vector3.new(0, -2.8, 0), UDim2.fromOffset(220, 22))
-								if underBb then
-									setBillboardText(underBb, getPlayerEquipmentSummary(plr), eColor)
-								end
+						if dist <= TEXT_MAX_DIST and labelCount < MAX_LABELS then
+							labelCount += 1
+							topBb = makeBillboard(anchor, Vector3.new(0, 2.5, 0), UDim2.fromOffset(200, 20), "[" .. role .. "] " .. plr.DisplayName .. " (" .. tostring(dist) .. "m)", rColor)
+							if cfg.gearUnderPlayer then
+								underBb = makeBillboard(root, Vector3.new(0, -2.9, 0), UDim2.fromOffset(230, 22), getPlayerGearText(plr), gColor)
 							end
 						end
-
-						playerMap[plr] = { highlight = hl, topBillboard = topBb, underBillboard = underBb }
+						playerRecords[plr] = { highlight = hl, topBillboard = topBb, underBillboard = underBb }
 					end
 				end
 			end
 		end
 	end
 
-	if state.lootEspEnabled then
+	if cfg.lootEsp or cfg.taskVaultEsp then
 		for _, desc: Instance in ipairs(workspace:GetDescendants()) do
-			if labelsShown >= MAX_BILLBOARDS_PER_PASS then
-				break
-			end
+			if labelCount >= MAX_LABELS then break end
 			if desc:IsA("Model") or desc:IsA("BasePart") then
-				local lootName: string? = matchWikiLoot(desc.Name)
-				local worldPos: Vector3? = if lootName then getWorldPosition(desc) else nil
-				local adornee: Instance? = if lootName then getAdorneeInstance(desc) else nil
+				local lootMatch: string? = if cfg.lootEsp then matchFromList(desc.Name, WIKI_LOOT_NAMES) else nil
+				local taskMatch: string? = if (not lootMatch and cfg.taskVaultEsp) then matchFromList(desc.Name, WIKI_TASK_AND_VAULT_NAMES) else nil
+				local matched: string? = lootMatch or taskMatch
 
-				if lootName and worldPos and adornee then
-					local dist: number = math.floor((worldPos - myPos).Magnitude)
-					if dist <= state.maxEspDistance then
-						local lColor: Color3 = if string.find(lootName, "Diamond")
-							then Color3.fromRGB(80, 235, 255)
-							elseif string.find(lootName, "Golden")
-							then Color3.fromRGB(255, 205, 55)
-							elseif string.find(lootName, "Silver")
-							then Color3.fromRGB(205, 215, 230)
-							else Color3.fromRGB(80, 240, 140)
+				if matched then
+					local pos: Vector3? = getWorldPos(desc)
+					local adornee: Instance? = getAdornee(desc)
+					if pos and adornee then
+						local dist: number = math.floor((pos - myPos).Magnitude)
+						if dist <= cfg.maxEspRange then
+							local col: Color3 = if lootMatch
+								then (if string.find(matched, "Diamond") then Color3.fromRGB(80, 235, 255)
+									elseif string.find(matched, "Golden") then Color3.fromRGB(255, 205, 55)
+									else Color3.fromRGB(80, 240, 145))
+								else Color3.fromRGB(255, 165, 65)
 
-						local hl: Highlight = makeHighlight(adornee, lColor, "LootHL")
-						local bb: BillboardGui? = nil
-
-						if dist <= TEXT_SHOW_DISTANCE then
-							labelsShown += 1
-							bb = ensureBillboard(adornee, "LootBB_" .. tostring(labelsShown), Vector3.new(0, 1.2, 0), UDim2.fromOffset(130, 18))
-							if bb then
-								setBillboardText(bb, lootName .. " [" .. tostring(dist) .. "m]", lColor)
+							local hl: Highlight = makeHighlight(adornee, col)
+							local bb: BillboardGui? = nil
+							if dist <= TEXT_MAX_DIST then
+								labelCount += 1
+								bb = makeBillboard(adornee, Vector3.new(0, 1.3, 0), UDim2.fromOffset(145, 18), matched .. " [" .. tostring(dist) .. "m]", col)
 							end
+							worldRecords[desc] = { highlight = hl, topBillboard = bb }
 						end
-
-						lootMap[desc] = { highlight = hl, billboard = bb }
 					end
 				end
 			end
 		end
 	end
-								end
-								local function canAutoAimTarget(myRole: TeamRole, targetPlr: Player, targetRole: TeamRole): boolean
+end
+
+local function canTargetRole(myRole: TeamRole, targetPlr: Player, targetRole: TeamRole): boolean
 	if targetPlr == localPlayer then return false end
 	if myRole == "Civilian" or targetRole == "Civilian" then return false end
 	if myRole == "Criminal" then return targetRole == "Police" end
@@ -403,56 +360,46 @@ local function ensureBillboard(adornee: Instance, name: string, offset: Vector3,
 	return targetRole == "Criminal" or targetRole == "Police"
 end
 
-local function hasLineOfSight(origin: Vector3, targetPart: BasePart, targetChar: Model): boolean
-	if not state.wallCheckEnabled then return true end
-
+local function isVisible(origin: Vector3, targetPart: BasePart, targetChar: Model): boolean
+	if not cfg.wallCheck then return true end
 	local params: RaycastParams = RaycastParams.new()
 	params.FilterType = Enum.RaycastFilterType.Exclude
-	local ignoreList: { Instance } = {}
-	if localPlayer.Character then
-		table.insert(ignoreList, localPlayer.Character)
-	end
-	params.FilterDescendantsInstances = ignoreList
+	local ignore: { Instance } = {}
+	if localPlayer.Character then table.insert(ignore, localPlayer.Character) end
+	params.FilterDescendantsInstances = ignore
 	params.IgnoreWater = true
-
-	local dir: Vector3 = targetPart.Position - origin
-	local result: RaycastResult? = workspace:Raycast(origin, dir, params)
-	if not result then return true end
-	return result.Instance:IsDescendantOf(targetChar)
+	local res: RaycastResult? = workspace:Raycast(origin, targetPart.Position - origin, params)
+	return (res == nil) or res.Instance:IsDescendantOf(targetChar)
 end
 
-local function findBestEnemyTarget(): BasePart?
+local function stepAutoAim(): ()
+	if not cfg.autoAim then return end
 	camera = workspace.CurrentCamera or camera
-	local activeCam: Camera? = camera
-	if not activeCam then return nil end
+	local cam: Camera? = camera
+	if not cam then return end
 
-	local myRole: TeamRole = detectTeamRole(localPlayer)
-	if myRole == "Civilian" then return nil end
+	local myRole: TeamRole = detectRole(localPlayer)
+	if myRole == "Civilian" then return end
 
-	local camPos: Vector3 = activeCam.CFrame.Position
-	local screenCenter: Vector2 = Vector2.new(activeCam.ViewportSize.X * 0.5, activeCam.ViewportSize.Y * 0.5)
+	local camPos: Vector3 = cam.CFrame.Position
+	local center: Vector2 = Vector2.new(cam.ViewportSize.X * 0.5, cam.ViewportSize.Y * 0.5)
 	local bestPart: BasePart? = nil
 	local bestScore: number = math.huge
 
 	for _, plr: Player in ipairs(Players:GetPlayers()) do
-		if plr.Character then
-			local targetRole: TeamRole = detectTeamRole(plr)
-			if canAutoAimTarget(myRole, plr, targetRole) then
-				local char: Model = plr.Character
-				local hum: Humanoid? = char:FindFirstChildOfClass("Humanoid")
-				local aimPart: BasePart? = (char:FindFirstChild("Head") :: BasePart?) or (char:FindFirstChild("HumanoidRootPart") :: BasePart?)
-
-				if aimPart and (not hum or hum.Health > 0) then
-					local worldDist: number = (aimPart.Position - camPos).Magnitude
-					if worldDist <= state.maxEspDistance then
-						local screenPt: Vector3, onScreen: boolean = activeCam:WorldToViewportPoint(aimPart.Position)
-						if onScreen and screenPt.Z > 0 and hasLineOfSight(camPos, aimPart, char) then
-							local pxDist: number = (Vector2.new(screenPt.X, screenPt.Y) - screenCenter).Magnitude
-							local score: number = pxDist + (worldDist * 0.4)
-							if score < bestScore then
-								bestScore = score
-								bestPart = aimPart
-							end
+		if plr.Character and canTargetRole(myRole, plr, detectRole(plr)) then
+			local char: Model = plr.Character
+			local hum: Humanoid? = char:FindFirstChildOfClass("Humanoid")
+			local part: BasePart? = (char:FindFirstChild("Head") :: BasePart?) or (char:FindFirstChild("HumanoidRootPart") :: BasePart?)
+			if part and (not hum or hum.Health > 0) then
+				local dist: number = (part.Position - camPos).Magnitude
+				if dist <= cfg.maxEspRange then
+					local sp: Vector3, onScreen: boolean = cam:WorldToViewportPoint(part.Position)
+					if onScreen and sp.Z > 0 and isVisible(camPos, part, char) then
+						local score: number = (Vector2.new(sp.X, sp.Y) - center).Magnitude + (dist * 0.4)
+						if score < bestScore then
+							bestScore = score
+							bestPart = part
 						end
 					end
 				end
@@ -460,379 +407,635 @@ local function findBestEnemyTarget(): BasePart?
 		end
 	end
 
-	return bestPart
+	if bestPart then
+		local desired: CFrame = CFrame.lookAt(cam.CFrame.Position, bestPart.Position)
+		cam.CFrame = cam.CFrame:Lerp(desired, math.clamp(cfg.aimSmooth, 0.05, 1))
+	end
 end
 
-local function stepAutoAim(): ()
-	if not state.aimbotEnabled then return end
-	camera = workspace.CurrentCamera or camera
-	local activeCam: Camera? = camera
-	if not activeCam then return end
+local function stepAutoInteract(): ()
+	if not cfg.autoInteract then return end
+	local now: number = os.clock()
+	if now - lastInteractTick < 0.35 then return end
+	lastInteractTick = now
 
-	local targetPart: BasePart? = findBestEnemyTarget()
-	if not targetPart then return end
+	local char: Model? = localPlayer.Character
+	local root: BasePart? = if char then (char:FindFirstChild("HumanoidRootPart") :: BasePart?) else nil
+	if not root then return end
 
-	local currentCf: CFrame = activeCam.CFrame
-	local desiredCf: CFrame = CFrame.lookAt(currentCf.Position, targetPart.Position)
-	local alpha: number = math.clamp(state.aimSmoothness, 0.05, 1)
-	activeCam.CFrame = currentCf:Lerp(desiredCf, alpha)
-								end
-								local screenGui: ScreenGui = Instance.new("ScreenGui")
-screenGui.Name = "HeistBlox_V5Gui"
+	for _, desc: Instance in ipairs(workspace:GetDescendants()) do
+		if desc:IsA("ProximityPrompt") and desc.Enabled then
+			local pos: Vector3? = if desc.Parent then getWorldPos(desc.Parent) else nil
+			if pos and (pos - root.Position).Magnitude <= cfg.interactRange then
+				pcall(function() fireproximityprompt(desc) end)
+			end
+		end
+	end
+end
+
+local function applyPlayerMods(): ()
+	local char: Model? = localPlayer.Character
+	local hum: Humanoid? = if char then char:FindFirstChildOfClass("Humanoid") else nil
+	if hum then
+		hum.WalkSpeed = if cfg.speedBoost then cfg.walkSpeed else 16
+	end
+	if cfg.fullbright then
+		Lighting.Brightness = 2.4
+		Lighting.ClockTime = 14
+		Lighting.GlobalShadows = false
+	end
+												end
+												local PALETTE = {
+	bgMain = Color3.fromRGB(11, 13, 19),
+	bgSide = Color3.fromRGB(16, 19, 28),
+	bgCard = Color3.fromRGB(19, 23, 34),
+	bgRow = Color3.fromRGB(25, 30, 44),
+	bgRowHover = Color3.fromRGB(32, 38, 56),
+	border = Color3.fromRGB(48, 58, 84),
+	accentBlue = Color3.fromRGB(64, 156, 255),
+	accentRed = Color3.fromRGB(255, 65, 82),
+	textMain = Color3.fromRGB(242, 246, 255),
+	textSub = Color3.fromRGB(142, 154, 180),
+	pillOff = Color3.fromRGB(46, 54, 74),
+}
+
+local screenGui: ScreenGui = Instance.new("ScreenGui")
+screenGui.Name = "HeistBlox_V7_ProGui"
 screenGui.ResetOnSpawn = false
 screenGui.IgnoreGuiInset = true
 screenGui.DisplayOrder = 1000
-screenGui.Parent = getGuiParent()
+screenGui.Parent = getGuiRoot()
 
-local mainPanel: Frame = Instance.new("Frame")
-mainPanel.Name = "MainPanel"
-mainPanel.Size = UDim2.fromOffset(580, 340)
-mainPanel.Position = UDim2.fromScale(0.17, 0.16)
-mainPanel.BackgroundColor3 = Color3.fromRGB(16, 18, 24)
-mainPanel.BorderSizePixel = 0
-mainPanel.Active = true
-mainPanel.Draggable = true
-mainPanel.Parent = screenGui
-Instance.new("UICorner", mainPanel).CornerRadius = UDim.new(0, 14)
+-- Toast уведомления внизу справа
+local toastHolder: Frame = Instance.new("Frame")
+toastHolder.Size = UDim2.fromOffset(230, 140)
+toastHolder.Position = UDim2.new(1, -244, 1, -154)
+toastHolder.BackgroundTransparency = 1
+toastHolder.ZIndex = 40
+toastHolder.Parent = screenGui
 
-local panelStroke: UIStroke = Instance.new("UIStroke")
-panelStroke.Color = Color3.fromRGB(62, 74, 102)
-panelStroke.Thickness = 1.2
-panelStroke.Parent = mainPanel
+local toastLayout: UIListLayout = Instance.new("UIListLayout")
+toastLayout.VerticalAlignment = Enum.VerticalAlignment.Bottom
+toastLayout.Padding = UDim.new(0, 6)
+toastLayout.Parent = toastHolder
 
-local sideBar: Frame = Instance.new("Frame")
-sideBar.Size = UDim2.new(0, 165, 1, 0)
-sideBar.BackgroundColor3 = Color3.fromRGB(22, 25, 33)
-sideBar.BorderSizePixel = 0
-sideBar.Parent = mainPanel
-Instance.new("UICorner", sideBar).CornerRadius = UDim.new(0, 14)
+local function pushToast(title: string, accent: Color3): ()
+	local toast: Frame = Instance.new("Frame")
+	toast.Size = UDim2.new(1, 0, 0, 32)
+	toast.BackgroundColor3 = PALETTE.bgSide
+	toast.BackgroundTransparency = 0.08
+	toast.BorderSizePixel = 0
+	toast.Parent = toastHolder
+	Instance.new("UICorner", toast).CornerRadius = UDim.new(0, 8)
 
-local logoLbl: TextLabel = Instance.new("TextLabel")
-logoLbl.Size = UDim2.new(1, -16, 0, 26)
-logoLbl.Position = UDim2.fromOffset(12, 10)
-logoLbl.BackgroundTransparency = 1
-logoLbl.Text = "HEISTBLOX // HUB"
-logoLbl.TextColor3 = Color3.fromRGB(95, 175, 255)
-logoLbl.TextXAlignment = Enum.TextXAlignment.Left
-logoLbl.Font = Enum.Font.GothamBlack
-logoLbl.TextSize = 14
-logoLbl.Parent = sideBar
+	local st: UIStroke = Instance.new("UIStroke")
+	st.Color = accent
+	st.Thickness = 1.2
+	st.Parent = toast
 
-local searchBox: TextBox = Instance.new("TextBox")
-searchBox.Size = UDim2.new(1, -20, 0, 26)
-searchBox.Position = UDim2.fromOffset(10, 38)
-searchBox.BackgroundColor3 = Color3.fromRGB(33, 37, 49)
-searchBox.PlaceholderText = "Search..."
-searchBox.PlaceholderColor3 = Color3.fromRGB(130, 140, 160)
-searchBox.Text = ""
-searchBox.TextColor3 = Color3.fromRGB(235, 240, 250)
-searchBox.Font = Enum.Font.Gotham
-searchBox.TextSize = 12
-searchBox.ClearTextOnFocus = false
-searchBox.Parent = sideBar
-Instance.new("UICorner", searchBox).CornerRadius = UDim.new(0, 7)
-
-local roleBadge: TextLabel = Instance.new("TextLabel")
-roleBadge.Size = UDim2.new(1, -20, 0, 20)
-roleBadge.Position = UDim2.fromOffset(10, 68)
-roleBadge.BackgroundColor3 = Color3.fromRGB(30, 34, 46)
-roleBadge.Text = "Role: Checking..."
-roleBadge.TextColor3 = Color3.fromRGB(220, 226, 240)
-roleBadge.Font = Enum.Font.GothamSemibold
-roleBadge.TextSize = 11
-roleBadge.Parent = sideBar
-Instance.new("UICorner", roleBadge).CornerRadius = UDim.new(0, 6)
-
-local navList: Frame = Instance.new("Frame")
-navList.Size = UDim2.new(1, -16, 1, -98)
-navList.Position = UDim2.fromOffset(8, 94)
-navList.BackgroundTransparency = 1
-navList.Parent = sideBar
-
-local navLayout: UIListLayout = Instance.new("UIListLayout")
-navLayout.Padding = UDim.new(0, 4)
-navLayout.SortOrder = Enum.SortOrder.LayoutOrder
-navLayout.Parent = navList
-
-local bodyArea: Frame = Instance.new("Frame")
-bodyArea.Size = UDim2.new(1, -178, 1, -16)
-bodyArea.Position = UDim2.fromOffset(172, 8)
-bodyArea.BackgroundTransparency = 1
-bodyArea.Parent = mainPanel
-
-local header: Frame = Instance.new("Frame")
-header.Size = UDim2.new(1, 0, 0, 42)
-header.BackgroundTransparency = 1
-header.Parent = bodyArea
-
-local titleTxt: TextLabel = Instance.new("TextLabel")
-titleTxt.Size = UDim2.new(1, -72, 0, 22)
-titleTxt.BackgroundTransparency = 1
-titleTxt.Text = "Visuals"
-titleTxt.TextColor3 = Color3.fromRGB(245, 248, 255)
-titleTxt.TextXAlignment = Enum.TextXAlignment.Left
-titleTxt.Font = Enum.Font.GothamBold
-titleTxt.TextSize = 16
-titleTxt.Parent = header
-
-local subTxt: TextLabel = Instance.new("TextLabel")
-subTxt.Size = UDim2.new(1, -72, 0, 16)
-subTxt.Position = UDim2.fromOffset(0, 22)
-subTxt.BackgroundTransparency = 1
-subTxt.Text = "Role ESP • Gear Under Player • Wiki Loot • Safe Aimbot"
-subTxt.TextColor3 = Color3.fromRGB(145, 155, 175)
-subTxt.TextXAlignment = Enum.TextXAlignment.Left
-subTxt.Font = Enum.Font.Gotham
-subTxt.TextSize = 11
-subTxt.Parent = header
-
-local toHpBtn: TextButton = Instance.new("TextButton")
-toHpBtn.Size = UDim2.fromOffset(30, 26)
-toHpBtn.Position = UDim2.new(1, -64, 0, 6)
-toHpBtn.BackgroundColor3 = Color3.fromRGB(34, 39, 52)
-toHpBtn.Text = "HP"
-toHpBtn.TextColor3 = Color3.fromRGB(120, 195, 255)
-toHpBtn.Font = Enum.Font.GothamBlack
-toHpBtn.TextSize = 11
-toHpBtn.Parent = header
-Instance.new("UICorner", toHpBtn).CornerRadius = UDim.new(0, 7)
-
-local closeBtn: TextButton = Instance.new("TextButton")
-closeBtn.Size = UDim2.fromOffset(28, 26)
-closeBtn.Position = UDim2.new(1, -28, 0, 6)
-closeBtn.BackgroundColor3 = Color3.fromRGB(68, 32, 38)
-closeBtn.Text = "X"
-closeBtn.TextColor3 = Color3.fromRGB(255, 135, 145)
-closeBtn.Font = Enum.Font.GothamBold
-closeBtn.TextSize = 12
-closeBtn.Parent = header
-Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 7)
-
-local cardsGrid: Frame = Instance.new("Frame")
-cardsGrid.Size = UDim2.new(1, 0, 1, -50)
-cardsGrid.Position = UDim2.fromOffset(0, 50)
-cardsGrid.BackgroundTransparency = 1
-cardsGrid.Parent = bodyArea
-
-local cardA: Frame = Instance.new("Frame")
-cardA.Size = UDim2.new(0.5, -5, 1, 0)
-cardA.BackgroundColor3 = Color3.fromRGB(23, 26, 35)
-cardA.BorderSizePixel = 0
-cardA.Parent = cardsGrid
-Instance.new("UICorner", cardA).CornerRadius = UDim.new(0, 10)
-Instance.new("UIStroke", cardA).Color = Color3.fromRGB(42, 48, 64)
-
-local cardB: Frame = Instance.new("Frame")
-cardB.Size = UDim2.new(0.5, -5, 1, 0)
-cardB.Position = UDim2.new(0.5, 5, 0, 0)
-cardB.BackgroundColor3 = Color3.fromRGB(23, 26, 35)
-cardB.BorderSizePixel = 0
-cardB.Parent = cardsGrid
-Instance.new("UICorner", cardB).CornerRadius = UDim.new(0, 10)
-Instance.new("UIStroke", cardB).Color = Color3.fromRGB(42, 48, 64)
-
-local function buildList(card: Frame, caption: string): Frame
-	local cap: TextLabel = Instance.new("TextLabel")
-	cap.Size = UDim2.new(1, -16, 0, 26)
-	cap.Position = UDim2.fromOffset(10, 4)
-	cap.BackgroundTransparency = 1
-	cap.Text = caption
-	cap.TextColor3 = Color3.fromRGB(165, 200, 255)
-	cap.TextXAlignment = Enum.TextXAlignment.Left
-	cap.Font = Enum.Font.GothamBold
-	cap.TextSize = 12
-	cap.Parent = card
-
-	local holder: Frame = Instance.new("Frame")
-	holder.Size = UDim2.new(1, -16, 1, -34)
-	holder.Position = UDim2.fromOffset(8, 30)
-	holder.BackgroundTransparency = 1
-	holder.Parent = card
-
-	local ul: UIListLayout = Instance.new("UIListLayout")
-	ul.Padding = UDim.new(0, 6)
-	ul.SortOrder = Enum.SortOrder.LayoutOrder
-	ul.Parent = holder
-	return holder
-end
-
-local espControls: Frame = buildList(cardA, "ROLE & LOOT ESP")
-local aimControls: Frame = buildList(cardB, "SAFE AIM & RANGE")
-								type SearchEntry = { label: string, frame: Frame }
-local searchableRows: { SearchEntry } = {}
-
-local function addToggle(parent: Frame, text: string, initVal: boolean, order: number, cb: (boolean) -> ()): ()
-	local active: boolean = initVal
-	local row: Frame = Instance.new("Frame")
-	row.LayoutOrder = order
-	row.Size = UDim2.new(1, 0, 0, 34)
-	row.BackgroundColor3 = Color3.fromRGB(31, 35, 47)
-	row.BorderSizePixel = 0
-	row.Parent = parent
-	Instance.new("UICorner", row).CornerRadius = UDim.new(0, 8)
+	local bar: Frame = Instance.new("Frame")
+	bar.Size = UDim2.new(0, 3, 1, -10)
+	bar.Position = UDim2.fromOffset(6, 5)
+	bar.BackgroundColor3 = accent
+	bar.BorderSizePixel = 0
+	bar.Parent = toast
+	Instance.new("UICorner", bar).CornerRadius = UDim.new(1, 0)
 
 	local lbl: TextLabel = Instance.new("TextLabel")
-	lbl.Size = UDim2.new(1, -56, 1, 0)
-	lbl.Position = UDim2.fromOffset(10, 0)
+	lbl.Size = UDim2.new(1, -20, 1, 0)
+	lbl.Position = UDim2.fromOffset(15, 0)
 	lbl.BackgroundTransparency = 1
-	lbl.Text = text
-	lbl.TextColor3 = Color3.fromRGB(230, 235, 245)
+	lbl.Text = title
+	lbl.TextColor3 = PALETTE.textMain
 	lbl.TextXAlignment = Enum.TextXAlignment.Left
 	lbl.Font = Enum.Font.GothamSemibold
-	lbl.TextSize = 12
-	lbl.Parent = row
+	lbl.TextSize = 11
+	lbl.Parent = toast
 
-	local sw: TextButton = Instance.new("TextButton")
-	sw.Size = UDim2.fromOffset(42, 22)
-	sw.Position = UDim2.new(1, -48, 0.5, -11)
-	sw.BackgroundColor3 = if active then Color3.fromRGB(65, 145, 255) else Color3.fromRGB(52, 58, 74)
-	sw.Text = if active then "ON" else "OFF"
-	sw.TextColor3 = Color3.fromRGB(255, 255, 255)
-	sw.Font = Enum.Font.GothamBold
-	sw.TextSize = 10
-	sw.Parent = row
-	Instance.new("UICorner", sw).CornerRadius = UDim.new(1, 0)
+	task.delay(1.8, function()
+		if toast and toast.Parent then
+			local tw: Tween = TweenService:Create(toast, TweenInfo.new(0.25), { BackgroundTransparency = 1 })
+			tw:Play()
+			tw.Completed:Wait()
+			pcall(function() toast:Destroy() end)
+		end
+	end)
+end
 
-	sw.MouseButton1Click:Connect(function()
+-- Главное окно
+local mainWin: Frame = Instance.new("Frame")
+mainWin.Name = "MainWindow"
+mainWin.Size = UDim2.fromOffset(620, 370)
+mainWin.Position = UDim2.fromScale(0.15, 0.13)
+mainWin.BackgroundColor3 = PALETTE.bgMain
+mainWin.BorderSizePixel = 0
+mainWin.Active = true
+mainWin.Draggable = true
+mainWin.Parent = screenGui
+Instance.new("UICorner", mainWin).CornerRadius = UDim.new(0, 16)
+
+local winStroke: UIStroke = Instance.new("UIStroke")
+winStroke.Color = Color3.fromRGB(255, 255, 255)
+winStroke.Thickness = 1.6
+winStroke.Parent = mainWin
+
+local winGrad: UIGradient = Instance.new("UIGradient")
+winGrad.Color = ColorSequence.new({
+	ColorSequenceKeypoint.new(0, PALETTE.accentRed),
+	ColorSequenceKeypoint.new(0.5, Color3.fromRGB(110, 95, 235)),
+	ColorSequenceKeypoint.new(1, PALETTE.accentBlue),
+})
+winGrad.Rotation = 25
+winGrad.Parent = winStroke
+
+-- Сайдбар
+local sidePanel: Frame = Instance.new("Frame")
+sidePanel.Size = UDim2.new(0, 178, 1, -12)
+sidePanel.Position = UDim2.fromOffset(6, 6)
+sidePanel.BackgroundColor3 = PALETTE.bgSide
+sidePanel.BorderSizePixel = 0
+sidePanel.Parent = mainWin
+Instance.new("UICorner", sidePanel).CornerRadius = UDim.new(0, 12)
+
+local titleRow: Frame = Instance.new("Frame")
+titleRow.Size = UDim2.new(1, -16, 0, 32)
+titleRow.Position = UDim2.fromOffset(10, 8)
+titleRow.BackgroundTransparency = 1
+titleRow.Parent = sidePanel
+
+local badgeIcon: Frame = Instance.new("Frame")
+badgeIcon.Size = UDim2.fromOffset(24, 24)
+badgeIcon.Position = UDim2.fromOffset(0, 4)
+badgeIcon.BackgroundColor3 = PALETTE.accentBlue
+badgeIcon.BorderSizePixel = 0
+badgeIcon.Parent = titleRow
+Instance.new("UICorner", badgeIcon).CornerRadius = UDim.new(0, 7)
+
+local badgeTxt: TextLabel = Instance.new("TextLabel")
+badgeTxt.Size = UDim2.fromScale(1, 1)
+badgeTxt.BackgroundTransparency = 1
+badgeTxt.Text = "HB"
+badgeTxt.TextColor3 = Color3.fromRGB(255, 255, 255)
+badgeTxt.Font = Enum.Font.GothamBlack
+badgeTxt.TextSize = 11
+badgeTxt.Parent = badgeIcon
+
+local brandLbl: TextLabel = Instance.new("TextLabel")
+brandLbl.Size = UDim2.new(1, -32, 0, 16)
+brandLbl.Position = UDim2.fromOffset(32, 2)
+brandLbl.BackgroundTransparency = 1
+brandLbl.Text = "HEISTBLOX"
+brandLbl.TextColor3 = PALETTE.textMain
+brandLbl.TextXAlignment = Enum.TextXAlignment.Left
+brandLbl.Font = Enum.Font.GothamBlack
+brandLbl.TextSize = 13
+brandLbl.Parent = titleRow
+
+local verLbl: TextLabel = Instance.new("TextLabel")
+verLbl.Size = UDim2.new(1, -32, 0, 12)
+verLbl.Position = UDim2.fromOffset(32, 18)
+verLbl.BackgroundTransparency = 1
+verLbl.Text = "WIKI EDITION • V7"
+verLbl.TextColor3 = PALETTE.accentBlue
+verLbl.TextXAlignment = Enum.TextXAlignment.Left
+verLbl.Font = Enum.Font.GothamBold
+verLbl.TextSize = 9
+verLbl.Parent = titleRow
+
+local searchBox: TextBox = Instance.new("TextBox")
+searchBox.Size = UDim2.new(1, -18, 0, 28)
+searchBox.Position = UDim2.fromOffset(9, 46)
+searchBox.BackgroundColor3 = PALETTE.bgRow
+searchBox.PlaceholderText = "Search features..."
+searchBox.PlaceholderColor3 = PALETTE.textSub
+searchBox.Text = ""
+searchBox.TextColor3 = PALETTE.textMain
+searchBox.Font = Enum.Font.Gotham
+searchBox.TextSize = 11
+searchBox.ClearTextOnFocus = false
+searchBox.Parent = sidePanel
+Instance.new("UICorner", searchBox).CornerRadius = UDim.new(0, 8)
+Instance.new("UIStroke", searchBox).Color = PALETTE.border
+
+local navHolder: Frame = Instance.new("Frame")
+navHolder.Size = UDim2.new(1, -18, 1, -124)
+navHolder.Position = UDim2.fromOffset(9, 82)
+navHolder.BackgroundTransparency = 1
+navHolder.Parent = sidePanel
+
+local navLayout: UIListLayout = Instance.new("UIListLayout")
+navLayout.Padding = UDim.new(0, 5)
+navLayout.SortOrder = Enum.SortOrder.LayoutOrder
+navLayout.Parent = navHolder
+
+-- Нижняя карточка профиля / роли в сайдбаре
+local profileCard: Frame = Instance.new("Frame")
+profileCard.Size = UDim2.new(1, -18, 0, 34)
+profileCard.Position = UDim2.new(0, 9, 1, -42)
+profileCard.BackgroundColor3 = PALETTE.bgRow
+profileCard.BorderSizePixel = 0
+profileCard.Parent = sidePanel
+Instance.new("UICorner", profileCard).CornerRadius = UDim.new(0, 8)
+Instance.new("UIStroke", profileCard).Color = PALETTE.border
+
+local roleDot: Frame = Instance.new("Frame")
+roleDot.Size = UDim2.fromOffset(8, 8)
+roleDot.Position = UDim2.fromOffset(10, 13)
+roleDot.BackgroundColor3 = PALETTE.accentBlue
+roleDot.BorderSizePixel = 0
+roleDot.Parent = profileCard
+Instance.new("UICorner", roleDot).CornerRadius = UDim.new(1, 0)
+
+local rolePill: TextLabel = Instance.new("TextLabel")
+rolePill.Size = UDim2.new(1, -26, 1, 0)
+rolePill.Position = UDim2.fromOffset(24, 0)
+rolePill.BackgroundTransparency = 1
+rolePill.Text = "Role: Detecting..."
+rolePill.TextColor3 = PALETTE.textMain
+rolePill.TextXAlignment = Enum.TextXAlignment.Left
+rolePill.Font = Enum.Font.GothamBold
+rolePill.TextSize = 11
+rolePill.Parent = profileCard
+												local rightArea: Frame = Instance.new("Frame")
+rightArea.Size = UDim2.new(1, -196, 1, -12)
+rightArea.Position = UDim2.fromOffset(190, 6)
+rightArea.BackgroundTransparency = 1
+rightArea.Parent = mainWin
+
+local topBar: Frame = Instance.new("Frame")
+topBar.Size = UDim2.new(1, 0, 0, 44)
+topBar.BackgroundTransparency = 1
+topBar.Parent = rightArea
+
+local headerTitle: TextLabel = Instance.new("TextLabel")
+headerTitle.Size = UDim2.new(1, -78, 0, 22)
+headerTitle.Position = UDim2.fromOffset(2, 2)
+headerTitle.BackgroundTransparency = 1
+headerTitle.Text = "Visuals"
+headerTitle.TextColor3 = PALETTE.textMain
+headerTitle.TextXAlignment = Enum.TextXAlignment.Left
+headerTitle.Font = Enum.Font.GothamBold
+headerTitle.TextSize = 17
+headerTitle.Parent = topBar
+
+local headerSub: TextLabel = Instance.new("TextLabel")
+headerSub.Size = UDim2.new(1, -78, 0, 16)
+headerSub.Position = UDim2.fromOffset(2, 24)
+headerSub.BackgroundTransparency = 1
+headerSub.Text = "Role highlights, wiki gear under player & loot markers"
+headerSub.TextColor3 = PALETTE.textSub
+headerSub.TextXAlignment = Enum.TextXAlignment.Left
+headerSub.Font = Enum.Font.Gotham
+headerSub.TextSize = 11
+headerSub.Parent = topBar
+
+local hpBtn: TextButton = Instance.new("TextButton")
+hpBtn.Size = UDim2.fromOffset(34, 28)
+hpBtn.Position = UDim2.new(1, -70, 0, 6)
+hpBtn.BackgroundColor3 = PALETTE.bgRow
+hpBtn.Text = "HP"
+hpBtn.TextColor3 = PALETTE.accentBlue
+hpBtn.Font = Enum.Font.GothamBlack
+hpBtn.TextSize = 11
+hpBtn.Parent = topBar
+Instance.new("UICorner", hpBtn).CornerRadius = UDim.new(0, 8)
+Instance.new("UIStroke", hpBtn).Color = PALETTE.border
+
+local closeBtn: TextButton = Instance.new("TextButton")
+closeBtn.Size = UDim2.fromOffset(30, 28)
+closeBtn.Position = UDim2.new(1, -30, 0, 6)
+closeBtn.BackgroundColor3 = Color3.fromRGB(64, 26, 36)
+closeBtn.Text = "X"
+closeBtn.TextColor3 = PALETTE.accentRed
+closeBtn.Font = Enum.Font.GothamBold
+closeBtn.TextSize = 12
+closeBtn.Parent = topBar
+Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 8)
+
+local pagesContainer: Frame = Instance.new("Frame")
+pagesContainer.Size = UDim2.new(1, 0, 1, -50)
+pagesContainer.Position = UDim2.fromOffset(0, 50)
+pagesContainer.BackgroundTransparency = 1
+pagesContainer.Parent = rightArea
+
+local tabPages: { [TabId]: ScrollingFrame } = {}
+for _, id: TabId in ipairs({ "Visuals", "Combat", "Tasks", "Player" }) do
+	local page: ScrollingFrame = Instance.new("ScrollingFrame")
+	page.Name = "Page_" .. id
+	page.Size = UDim2.fromScale(1, 1)
+	page.BackgroundTransparency = 1
+	page.BorderSizePixel = 0
+	page.ScrollBarThickness = 3
+	page.ScrollBarImageColor3 = PALETTE.accentBlue
+	page.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	page.CanvasSize = UDim2.fromScale(0, 0)
+	page.Visible = (id == cfg.activeTab)
+	page.Parent = pagesContainer
+
+	local gl: UIGridLayout = Instance.new("UIGridLayout")
+	gl.CellSize = UDim2.new(0.5, -5, 0, 58)
+	gl.CellPadding = UDim2.fromOffset(8, 8)
+	gl.SortOrder = Enum.SortOrder.LayoutOrder
+	gl.Parent = page
+	tabPages[id] = page
+end
+
+type SearchNode = { queryKey: string, card: Frame, tab: TabId }
+local searchNodes: { SearchNode } = {}
+
+local function createToggleCard(tab: TabId, title: string, desc: string, initState: boolean, order: number, callback: (boolean) -> ()): ()
+	local active: boolean = initState
+	local card: Frame = Instance.new("Frame")
+	card.LayoutOrder = order
+	card.BackgroundColor3 = PALETTE.bgCard
+	card.BorderSizePixel = 0
+	card.Parent = tabPages[tab]
+	Instance.new("UICorner", card).CornerRadius = UDim.new(0, 10)
+
+	local st: UIStroke = Instance.new("UIStroke")
+	st.Color = if active then PALETTE.accentBlue else PALETTE.border
+	st.Thickness = 1.1
+	st.Parent = card
+
+	local tLbl: TextLabel = Instance.new("TextLabel")
+	tLbl.Size = UDim2.new(1, -62, 0, 18)
+	tLbl.Position = UDim2.fromOffset(10, 9)
+	tLbl.BackgroundTransparency = 1
+	tLbl.Text = title
+	tLbl.TextColor3 = PALETTE.textMain
+	tLbl.TextXAlignment = Enum.TextXAlignment.Left
+	tLbl.Font = Enum.Font.GothamBold
+	tLbl.TextSize = 12
+	tLbl.Parent = card
+
+	local dLbl: TextLabel = Instance.new("TextLabel")
+	dLbl.Size = UDim2.new(1, -62, 0, 22)
+	dLbl.Position = UDim2.fromOffset(10, 28)
+	dLbl.BackgroundTransparency = 1
+	dLbl.Text = desc
+	dLbl.TextColor3 = PALETTE.textSub
+	dLbl.TextXAlignment = Enum.TextXAlignment.Left
+	dLbl.TextYAlignment = Enum.TextYAlignment.Top
+	dLbl.Font = Enum.Font.Gotham
+	dLbl.TextSize = 10
+	dLbl.TextWrapped = true
+	dLbl.Parent = card
+
+	local pill: TextButton = Instance.new("TextButton")
+	pill.Size = UDim2.fromOffset(42, 22)
+	pill.Position = UDim2.new(1, -50, 0.5, -11)
+	pill.BackgroundColor3 = if active then PALETTE.accentBlue else PALETTE.pillOff
+	pill.Text = ""
+	pill.AutoButtonColor = false
+	pill.Parent = card
+	Instance.new("UICorner", pill).CornerRadius = UDim.new(1, 0)
+
+	local knob: Frame = Instance.new("Frame")
+	knob.Size = UDim2.fromOffset(16, 16)
+	knob.Position = if active then UDim2.fromOffset(23, 3) else UDim2.fromOffset(3, 3)
+	knob.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+	knob.BorderSizePixel = 0
+	knob.Parent = pill
+	Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
+
+	pill.MouseButton1Click:Connect(function()
 		active = not active
-		sw.Text = if active then "ON" else "OFF"
-		sw.BackgroundColor3 = if active then Color3.fromRGB(65, 145, 255) else Color3.fromRGB(52, 58, 74)
-		cb(active)
+		TweenService:Create(pill, TweenInfo.new(0.18), {
+			BackgroundColor3 = if active then PALETTE.accentBlue else PALETTE.pillOff,
+		}):Play()
+		TweenService:Create(knob, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+			Position = if active then UDim2.fromOffset(23, 3) else UDim2.fromOffset(3, 3),
+		}):Play()
+		st.Color = if active then PALETTE.accentBlue else PALETTE.border
+		pushToast(title .. (if active then ": ON" else ": OFF"), if active then PALETTE.accentBlue else PALETTE.accentRed)
+		callback(active)
 	end)
 
-	table.insert(searchableRows, { label = string.lower(text), frame = row })
+	table.insert(searchNodes, { queryKey = string.lower(title .. " " .. desc), card = card, tab = tab })
 end
 
-addToggle(espControls, "Role ESP", state.playerEspEnabled, 1, function(v: boolean)
-	state.playerEspEnabled = v
-	refreshEsp()
+local function createSliderCard(tab: TabId, title: string, minVal: number, maxVal: number, initVal: number, suffix: string, order: number, onChange: (number) -> ()): ()
+	local current: number = initVal
+	local card: Frame = Instance.new("Frame")
+	card.LayoutOrder = order
+	card.BackgroundColor3 = PALETTE.bgCard
+	card.BorderSizePixel = 0
+	card.Parent = tabPages[tab]
+	Instance.new("UICorner", card).CornerRadius = UDim.new(0, 10)
+	Instance.new("UIStroke", card).Color = PALETTE.border
+
+	local tLbl: TextLabel = Instance.new("TextLabel")
+	tLbl.Size = UDim2.new(0.65, 0, 0, 18)
+	tLbl.Position = UDim2.fromOffset(10, 8)
+	tLbl.BackgroundTransparency = 1
+	tLbl.Text = title
+	tLbl.TextColor3 = PALETTE.textMain
+	tLbl.TextXAlignment = Enum.TextXAlignment.Left
+	tLbl.Font = Enum.Font.GothamBold
+	tLbl.TextSize = 12
+	tLbl.Parent = card
+
+	local vLbl: TextLabel = Instance.new("TextLabel")
+	vLbl.Size = UDim2.new(0.35, -10, 0, 18)
+	vLbl.Position = UDim2.fromScale(0.65, 0) + UDim2.fromOffset(0, 8)
+	vLbl.BackgroundTransparency = 1
+	vLbl.Text = tostring(current) .. suffix
+	vLbl.TextColor3 = PALETTE.accentBlue
+	vLbl.TextXAlignment = Enum.TextXAlignment.Right
+	vLbl.Font = Enum.Font.GothamBold
+	vLbl.TextSize = 11
+	vLbl.Parent = card
+
+	local track: TextButton = Instance.new("TextButton")
+	track.Size = UDim2.new(1, -20, 0, 8)
+	track.Position = UDim2.fromOffset(10, 36)
+	track.BackgroundColor3 = PALETTE.pillOff
+	track.Text = ""
+	track.AutoButtonColor = false
+	track.Parent = card
+	Instance.new("UICorner", track).CornerRadius = UDim.new(1, 0)
+
+	local initRatio: number = math.clamp((current - minVal) / (maxVal - minVal), 0, 1)
+	local fill: Frame = Instance.new("Frame")
+	fill.Size = UDim2.fromScale(initRatio, 1)
+	fill.BackgroundColor3 = PALETTE.accentBlue
+	fill.BorderSizePixel = 0
+	fill.Parent = track
+	Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
+
+	local sliding: boolean = false
+	local function updateFromX(absX: number): ()
+		local ratio: number = math.clamp((absX - track.AbsolutePosition.X) / math.max(track.AbsoluteSize.X, 1), 0, 1)
+		local val: number = math.floor(minVal + (maxVal - minVal) * ratio + 0.5)
+		current = val
+		fill.Size = UDim2.fromScale(ratio, 1)
+		vLbl.Text = tostring(val) .. suffix
+		onChange(val)
+	end
+
+	track.InputBegan:Connect(function(inp: InputObject)
+		if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+			sliding = true
+			updateFromX(inp.Position.X)
+		end
+	end)
+
+	table.insert(connections, UserInputService.InputChanged:Connect(function(inp: InputObject)
+		if sliding and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
+			updateFromX(inp.Position.X)
+		end
+	end))
+
+	table.insert(connections, UserInputService.InputEnded:Connect(function(inp: InputObject)
+		if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+			sliding = false
+		end
+	end))
+
+	table.insert(searchNodes, { queryKey = string.lower(title), card = card, tab = tab })
+																				end
+																				-- Вкладка Visuals
+createToggleCard("Visuals", "Role Highlights", "Crimson, Blue & Yellow outlines", cfg.roleEsp, 1, function(v: boolean) cfg.roleEsp = v refreshEsp() end)
+createToggleCard("Visuals", "Gear Under Player", "Wiki weapons & gadgets below feet", cfg.gearUnderPlayer, 2, function(v: boolean) cfg.gearUnderPlayer = v refreshEsp() end)
+createToggleCard("Visuals", "Wiki Loot ESP", "Cash, Watches, Keycards & Paintings", cfg.lootEsp, 3, function(v: boolean) cfg.lootEsp = v refreshEsp() end)
+createSliderCard("Visuals", "ESP Max Distance", 50, 800, cfg.maxEspRange, "m", 4, function(v: number) cfg.maxEspRange = v refreshEsp() end)
+
+-- Вкладка Combat
+createToggleCard("Combat", "Safe Auto Aim", "Locks Police for Crim; OFF for Civ", cfg.autoAim, 1, function(v: boolean) cfg.autoAim = v end)
+createToggleCard("Combat", "Wall Check", "Raycast visibility before aiming", cfg.wallCheck, 2, function(v: boolean) cfg.wallCheck = v end)
+createSliderCard("Combat", "Aim Smoothness", 5, 100, math.floor(cfg.aimSmooth * 100), "%", 3, function(v: number) cfg.aimSmooth = v / 100 end)
+
+-- Вкладка Tasks
+createToggleCard("Tasks", "Tasks & Vaults ESP", "Highlights objectives, safes & brews", cfg.taskVaultEsp, 1, function(v: boolean) cfg.taskVaultEsp = v refreshEsp() end)
+createToggleCard("Tasks", "Auto Interact", "Triggers nearby tasks & loot prompts", cfg.autoInteract, 2, function(v: boolean) cfg.autoInteract = v end)
+createSliderCard("Tasks", "Interact Radius", 6, 25, cfg.interactRange, "m", 3, function(v: number) cfg.interactRange = v end)
+
+-- Вкладка Player
+createToggleCard("Player", "Speed Boost", "Custom movement speed multiplier", cfg.speedBoost, 1, function(v: boolean) cfg.speedBoost = v applyPlayerMods() end)
+createSliderCard("Player", "WalkSpeed", 16, 40, cfg.walkSpeed, "", 2, function(v: number) cfg.walkSpeed = v applyPlayerMods() end)
+createToggleCard("Player", "Fullbright", "Clear vision inside dark vaults", cfg.fullbright, 3, function(v: boolean)
+	cfg.fullbright = v
+	if not v then Lighting.GlobalShadows = true end
+	applyPlayerMods()
 end)
 
-addToggle(espControls, "Gear Under Player", state.showEquipment, 2, function(v: boolean)
-	state.showEquipment = v
-	refreshEsp()
-end)
+-- Навигация по вкладкам
+local TAB_DESCRIPTIONS: { [TabId]: string } = {
+	Visuals = "Role highlights, wiki gear under player & loot markers",
+	Combat = "Role-safe aimbot with line-of-sight raycast check",
+	Tasks = "Civilian tasks, vaults & auto ProximityPrompt trigger",
+	Player = "Movement speed boost & dark interior fullbright",
+}
 
-addToggle(espControls, "Loot ESP (Cash/Watch)", state.lootEspEnabled, 3, function(v: boolean)
-	state.lootEspEnabled = v
-	refreshEsp()
-end)
-
-addToggle(aimControls, "Auto Aim (No Civ)", state.aimbotEnabled, 1, function(v: boolean)
-	state.aimbotEnabled = v
-end)
-
-addToggle(aimControls, "Wall Check (Raycast)", state.wallCheckEnabled, 2, function(v: boolean)
-	state.wallCheckEnabled = v
-end)
-
-local distBox: Frame = Instance.new("Frame")
-distBox.LayoutOrder = 3
-distBox.Size = UDim2.new(1, 0, 0, 36)
-distBox.BackgroundColor3 = Color3.fromRGB(31, 35, 47)
-distBox.BorderSizePixel = 0
-distBox.Parent = aimControls
-Instance.new("UICorner", distBox).CornerRadius = UDim.new(0, 8)
-
-local distLbl: TextLabel = Instance.new("TextLabel")
-distLbl.Size = UDim2.new(0.55, -8, 1, 0)
-distLbl.Position = UDim2.fromOffset(10, 0)
-distLbl.BackgroundTransparency = 1
-distLbl.Text = "Range: " .. tostring(state.maxEspDistance) .. "m"
-distLbl.TextColor3 = Color3.fromRGB(230, 235, 245)
-distLbl.TextXAlignment = Enum.TextXAlignment.Left
-distLbl.Font = Enum.Font.GothamSemibold
-distLbl.TextSize = 12
-distLbl.Parent = distBox
-
-local subRange: TextButton = Instance.new("TextButton")
-subRange.Size = UDim2.fromOffset(34, 24)
-subRange.Position = UDim2.new(1, -76, 0.5, -12)
-subRange.BackgroundColor3 = Color3.fromRGB(48, 54, 70)
-subRange.Text = "-25"
-subRange.TextColor3 = Color3.fromRGB(245, 248, 255)
-subRange.Font = Enum.Font.GothamBold
-subRange.TextSize = 11
-subRange.Parent = distBox
-
-local addRange: TextButton = Instance.new("TextButton")
-addRange.Size = UDim2.fromOffset(34, 24)
-addRange.Position = UDim2.new(1, -38, 0.5, -12)
-addRange.BackgroundColor3 = Color3.fromRGB(48, 54, 70)
-addRange.Text = "+25"
-addRange.TextColor3 = Color3.fromRGB(245, 248, 255)
-addRange.Font = Enum.Font.GothamBold
-addRange.TextSize = 11
-addRange.Parent = distBox
-
-local function changeRange(d: number): ()
-	state.maxEspDistance = math.clamp(state.maxEspDistance + d, 50, 1000)
-	distLbl.Text = "Range: " .. tostring(state.maxEspDistance) .. "m"
-	refreshEsp()
+local navButtons: { [TabId]: TextButton } = {}
+local function switchTab(target: TabId): ()
+	cfg.activeTab = target
+	headerTitle.Text = target
+	headerSub.Text = TAB_DESCRIPTIONS[target]
+	for id: TabId, page: ScrollingFrame in pairs(tabPages) do
+		page.Visible = (id == target)
+	end
+	for id: TabId, btn: TextButton in pairs(navButtons) do
+		local isSel: boolean = (id == target)
+		TweenService:Create(btn, TweenInfo.new(0.16), {
+			BackgroundColor3 = if isSel then PALETTE.bgRowHover else PALETTE.bgSide,
+			TextColor3 = if isSel then PALETTE.accentBlue else PALETTE.textSub,
+		}):Play()
+	end
 end
 
-subRange.MouseButton1Click:Connect(function() changeRange(-25) end)
-addRange.MouseButton1Click:Connect(function() changeRange(25) end)
-table.insert(searchableRows, { label = "range distance", frame = distBox })
+for idx: number, id: TabId in ipairs({ "Visuals", "Combat", "Tasks", "Player" }) do
+	local btn: TextButton = Instance.new("TextButton")
+	btn.LayoutOrder = idx
+	btn.Size = UDim2.new(1, 0, 0, 32)
+	btn.BackgroundColor3 = if id == cfg.activeTab then PALETTE.bgRowHover else PALETTE.bgSide
+	btn.Text = "   " .. id
+	btn.TextColor3 = if id == cfg.activeTab then PALETTE.accentBlue else PALETTE.textSub
+	btn.TextXAlignment = Enum.TextXAlignment.Left
+	btn.Font = Enum.Font.GothamBold
+	btn.TextSize = 12
+	btn.AutoButtonColor = false
+	btn.Parent = navHolder
+	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 8)
+	navButtons[id] = btn
+	btn.MouseButton1Click:Connect(function() switchTab(id) end)
+end
 
+-- Поиск
 table.insert(connections, searchBox:GetPropertyChangedSignal("Text"):Connect(function()
 	local q: string = string.lower(searchBox.Text)
-	for _, entry: SearchEntry in ipairs(searchableRows) do
-		entry.frame.Visible = (q == "" or string.find(entry.label, q, 1, true) ~= nil)
+	if q == "" then
+		for _, node: SearchNode in ipairs(searchNodes) do
+			node.card.Parent = tabPages[node.tab]
+			node.card.Visible = true
+		end
+		switchTab(cfg.activeTab)
+		return
+	end
+	headerTitle.Text = "Search Results"
+	headerSub.Text = "Showing matching features across all tabs"
+	for _, page: ScrollingFrame in pairs(tabPages) do
+		page.Visible = (page == tabPages["Visuals"])
+	end
+	for _, node: SearchNode in ipairs(searchNodes) do
+		local match: boolean = string.find(node.queryKey, q, 1, true) ~= nil
+		node.card.Parent = tabPages["Visuals"]
+		node.card.Visible = match
 	end
 end))
 
+-- Перетаскиваемый куб HP с анимированным градиентом
 local hpCube: TextButton = Instance.new("TextButton")
 hpCube.Name = "HP_Cube"
-hpCube.Size = UDim2.fromOffset(52, 52)
-hpCube.Position = UDim2.fromScale(0.05, 0.2)
-hpCube.BackgroundColor3 = Color3.fromRGB(10, 10, 12)
+hpCube.Size = UDim2.fromOffset(54, 54)
+hpCube.Position = UDim2.fromScale(0.05, 0.22)
+hpCube.BackgroundColor3 = Color3.fromRGB(9, 10, 14)
 hpCube.BorderSizePixel = 0
 hpCube.Text = "HP"
-hpCube.TextColor3 = Color3.fromRGB(245, 248, 255)
+hpCube.TextColor3 = PALETTE.textMain
 hpCube.Font = Enum.Font.GothamBlack
 hpCube.TextSize = 16
 hpCube.Visible = false
-hpCube.ZIndex = 25
+hpCube.ZIndex = 30
 hpCube.Parent = screenGui
-Instance.new("UICorner", hpCube).CornerRadius = UDim.new(0, 10)
+Instance.new("UICorner", hpCube).CornerRadius = UDim.new(0, 12)
 
 local hpStroke: UIStroke = Instance.new("UIStroke")
 hpStroke.Color = Color3.fromRGB(255, 255, 255)
-hpStroke.Thickness = 2.5
+hpStroke.Thickness = 2.6
 hpStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
 hpStroke.Parent = hpCube
 
 local hpGrad: UIGradient = Instance.new("UIGradient")
 hpGrad.Color = ColorSequence.new({
-	ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 45, 75)),
-	ColorSequenceKeypoint.new(0.5, Color3.fromRGB(150, 75, 255)),
-	ColorSequenceKeypoint.new(1, Color3.fromRGB(45, 145, 255)),
+	ColorSequenceKeypoint.new(0, PALETTE.accentRed),
+	ColorSequenceKeypoint.new(0.5, Color3.fromRGB(130, 85, 255)),
+	ColorSequenceKeypoint.new(1, PALETTE.accentBlue),
 })
 hpGrad.Rotation = 45
 hpGrad.Parent = hpStroke
 
 local dragging: boolean = false
 local moved: boolean = false
-local dragOrigin: Vector2 = Vector2.zero
-local startOffset: UDim2 = hpCube.Position
+local dragStart: Vector2 = Vector2.zero
+local cubeStart: UDim2 = hpCube.Position
 
 table.insert(connections, hpCube.InputBegan:Connect(function(inp: InputObject)
 	if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
 		dragging = true
 		moved = false
-		dragOrigin = Vector2.new(inp.Position.X, inp.Position.Y)
-		startOffset = hpCube.Position
+		dragStart = Vector2.new(inp.Position.X, inp.Position.Y)
+		cubeStart = hpCube.Position
 	end
 end))
 
 table.insert(connections, UserInputService.InputChanged:Connect(function(inp: InputObject)
 	if not dragging then return end
 	if inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch then
-		local delta: Vector2 = Vector2.new(inp.Position.X, inp.Position.Y) - dragOrigin
-		if delta.Magnitude >= 8 then moved = true end
+		local d: Vector2 = Vector2.new(inp.Position.X, inp.Position.Y) - dragStart
+		if d.Magnitude >= 8 then moved = true end
 		if moved then
-			hpCube.Position = UDim2.new(startOffset.X.Scale, startOffset.X.Offset + delta.X, startOffset.Y.Scale, startOffset.Y.Offset + delta.Y)
+			hpCube.Position = UDim2.new(cubeStart.X.Scale, cubeStart.X.Offset + d.X, cubeStart.Y.Scale, cubeStart.Y.Offset + d.Y)
 		end
 	end
 end))
@@ -840,8 +1043,8 @@ end))
 table.insert(connections, hpCube.InputEnded:Connect(function(inp: InputObject)
 	if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
 		if dragging and not moved then
-			state.collapsed = false
-			mainPanel.Visible = true
+			cfg.collapsed = false
+			mainWin.Visible = true
 			hpCube.Visible = false
 		end
 		dragging = false
@@ -849,9 +1052,9 @@ table.insert(connections, hpCube.InputEnded:Connect(function(inp: InputObject)
 	end
 end))
 
-toHpBtn.MouseButton1Click:Connect(function()
-	state.collapsed = true
-	mainPanel.Visible = false
+hpBtn.MouseButton1Click:Connect(function()
+	cfg.collapsed = true
+	mainWin.Visible = false
 	hpCube.Visible = true
 end)
 
@@ -860,31 +1063,42 @@ local function cleanup(): ()
 		c:Disconnect()
 	end
 	table.clear(connections)
-	clearLootEsp()
-	clearPlayerEsp()
-	pcall(function() espLayer:Destroy() end)
+	clearAllEsp()
+	cfg.speedBoost = false
+	cfg.fullbright = false
+	applyPlayerMods()
+	Lighting.GlobalShadows = true
+	pcall(function() espContainer:Destroy() end)
 	pcall(function() screenGui:Destroy() end)
 end
 
 closeBtn.MouseButton1Click:Connect(cleanup)
 
-table.insert(connections, RunService.RenderStepped:Connect(function()
+table.insert(connections, RunService.RenderStepped:Connect(function(dt: number)
 	stepAutoAim()
+	if hpCube.Visible then
+		hpGrad.Rotation = (hpGrad.Rotation + 90 * dt) % 360
+	end
 end))
 
 table.insert(connections, RunService.Heartbeat:Connect(function()
-	local myRole: TeamRole = detectTeamRole(localPlayer)
-	roleBadge.Text = if myRole == "Civilian" then "Role: Civilian (Aim OFF)" else ("Role: " .. myRole)
-	roleBadge.TextColor3 = getRoleColor(myRole)
+	local myRole: TeamRole = detectRole(localPlayer)
+	local rCol: Color3 = getRoleColor(myRole)
+	rolePill.Text = if myRole == "Civilian" then "Civilian (Aim OFF)" else ("Role: " .. myRole)
+	rolePill.TextColor3 = rCol
+	roleDot.BackgroundColor3 = rCol
+
+	applyPlayerMods()
+	stepAutoInteract()
 
 	local now: number = os.clock()
-	if now - lastEspUpdate >= ESP_REFRESH_INTERVAL then
-		lastEspUpdate = now
+	if now - lastEspTick >= ESP_INTERVAL then
+		lastEspTick = now
 		refreshEsp()
 	end
 end))
 
-env.__HEISTBLOX_V5_CLEANUP = cleanup
+env.__HEISTBLOX_V7_CLEANUP = cleanup
 refreshEsp()
-print("[HEISTBLOX V5] Loaded")
-													
+pushToast("HEISTBLOX V7 Pro Ready", PALETTE.accentBlue)
+																									
