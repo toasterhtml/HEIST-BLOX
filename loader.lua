@@ -11,11 +11,12 @@ local localPlayer: Player = Players.LocalPlayer
 local envLoader: { [any]: any } = (typeof(getgenv) == "function" and getgenv()) or _G
 
 local DEFAULT_SERVICE_ID: string = "38863"
+local DEFAULT_SECRET: string = "8e116f3b-1f57-4ed1-b59e-859aee2cdcca"
 local SECRET_FILE_PATH: string = "config/platboost_secret.txt"
 local KEY_CACHE_FILE: string = "config/platboost_key.txt"
 local MAIN_SCRIPT_URL: string = "https://raw.githubusercontent.com/toasterhtml/HEISTBLOX/main/script.lua"
 
-local function readSecretFile(): PlatBoostConfig?
+local function readSecretFile(): PlatBoostConfig
 	if typeof(isfile) == "function" and typeof(readfile) == "function" then
 		local okE: boolean, exists: any = pcall(isfile, SECRET_FILE_PATH)
 		if okE and exists == true then
@@ -23,7 +24,7 @@ local function readSecretFile(): PlatBoostConfig?
 			if okR and type(raw) == "string" then
 				local sid: string? = string.match(raw, "SERVICE_ID%s*=%s*([^\r\n]+)")
 				local sec: string? = string.match(raw, "SECRET%s*=%s*([^\r\n]+)")
-				if sid and sec and #sec > 0 then
+				if sid and sec and #string.gsub(sec, "%s+", "") > 0 then
 					return {
 						serviceId = string.gsub(sid, "%s+", ""),
 						secret = string.gsub(sec, "%s+", ""),
@@ -32,7 +33,10 @@ local function readSecretFile(): PlatBoostConfig?
 			end
 		end
 	end
-	return nil
+	return {
+		serviceId = DEFAULT_SERVICE_ID,
+		secret = DEFAULT_SECRET,
+	}
 end
 
 local function httpPostJson(url: string, payload: { [string]: any }): (boolean, string)
@@ -57,32 +61,38 @@ end
 
 local function verifyPlatBoostKey(userKey: string): boolean
 	local trimmed: string = string.gsub(userKey, "%s+", "")
-	if #trimmed < 4 then return false end
+	if #trimmed < 4 then
+		return false
+	end
 
-	local fileCfg: PlatBoostConfig? = readSecretFile()
-	local serviceId: string = if fileCfg then fileCfg.serviceId else DEFAULT_SERVICE_ID
-	local secretVal: string = if fileCfg then fileCfg.secret else ""
-
+	local cfgFile: PlatBoostConfig = readSecretFile()
 	local okHttp: boolean, rawBody: string = httpPostJson("https://api.platboost.com/v1/keys/verify", {
-		service_id = tonumber(serviceId) or serviceId,
-		secret = secretVal,
+		service_id = tonumber(cfgFile.serviceId) or cfgFile.serviceId,
+		secret = cfgFile.secret,
 		key = trimmed,
 		hwid = tostring(localPlayer.UserId),
 	})
-	if not okHttp or #rawBody == 0 then return false end
+
+	if not okHttp or #rawBody == 0 then
+		return false
+	end
 
 	local okDec: boolean, decoded: any = pcall(function()
 		return HttpService:JSONDecode(rawBody)
 	end)
+
 	if okDec and type(decoded) == "table" then
-		if decoded.valid == true or decoded.success == true then return true end
+		if decoded.valid == true or decoded.success == true then
+			return true
+		end
 		if type(decoded.data) == "table" and (decoded.data.valid == true or decoded.data.active == true) then
 			return true
 		end
 	end
+
 	return false
-		end
-		local function loadCachedKey(): string
+end
+local function loadCachedKey(): string
 	if typeof(isfile) == "function" and typeof(readfile) == "function" then
 		local okE: boolean, ex: any = pcall(isfile, KEY_CACHE_FILE)
 		if okE and ex == true then
@@ -96,15 +106,18 @@ local function verifyPlatBoostKey(userKey: string): boolean
 end
 
 local function saveCachedKey(k: string): ()
+	if typeof(makefolder) == "function" then
+		pcall(makefolder, "config")
+	end
 	if typeof(writefile) == "function" then
 		pcall(writefile, KEY_CACHE_FILE, k)
 	end
 end
 
 local function launchProtectedMain(): ()
-	local token: string = HttpService:GenerateGUID(false) .. "_1796555229"
+	local token: string = HttpService:GenerateGUID(false)
 	envLoader.__HB_LOADER_TOKEN = token
-	envLoader.__HB_LOADER_SIG = tostring(game.PlaceId) .. ":" .. token
+	envLoader.__HB_LOADER_SIG = tostring(game.PlaceId) .. ":" .. tostring(game.JobId) .. ":" .. token
 
 	local okFetch: boolean, code: any = pcall(function()
 		return game:HttpGet(MAIN_SCRIPT_URL)
@@ -199,8 +212,8 @@ verifyBtn.MouseButton1Click:Connect(function()
 		pcall(function() gui:Destroy() end)
 		launchProtectedMain()
 	else
-		status.Text = "Status: Invalid key or secret missing"
+		status.Text = "Status: Invalid key or API error"
 		status.TextColor3 = Color3.fromRGB(255, 80, 95)
 	end
 end)
-			
+	
