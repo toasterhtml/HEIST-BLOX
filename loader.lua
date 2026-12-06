@@ -112,7 +112,7 @@ local function saveCachedKey(k: string): ()
 end
 
 local function launchProtectedMain(): ()
-	local token: string = HttpService:GenerateGUID(false) .. "___BUILD_TOKEN__"
+	local token: string = HttpService:GenerateGUID(false) .. "_1796554971"
 	envLoader.__HB_LOADER_TOKEN = token
 	envLoader.__HB_LOADER_SIG = tostring(game.PlaceId) .. ":" .. token
 
