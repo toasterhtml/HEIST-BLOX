@@ -1,37 +1,27 @@
-name: Build HEISTBLOX Loader & Key Secret
+name: Build HEISTBLOX Loader
 
 on:
   push:
     branches: [ main ]
   workflow_dispatch:
 
-permissions:
-  contents: write
-
 jobs:
-  build-and-inject:
+  build:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout main
         uses: actions/checkout@v4
         with:
           ref: main
-          fetch-depth: 0
 
-      - name: Write PlatBoost secret file
+      - name: Verify secret exists in Actions context
         env:
           PB_SERVICE_ID: "38863"
           PB_SECRET: ${{ secrets.PLATBOOST_SECRET }}
         run: |
-          mkdir -p config
-          SECRET_VAL="${PB_SECRET:-8e116f3b-1f57-4ed1-b59e-859aee2cdcca}"
-          printf "SERVICE_ID=%s\nSECRET=%s\n" "$PB_SERVICE_ID" "$SECRET_VAL" > config/platboost_secret.txt
-
-      - name: Commit generated files to main
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add config/platboost_secret.txt
-          git diff --staged --quiet || git commit -m "chore(main): update platboost_secret.txt"
-          git push origin HEAD:main
+          if [ -z "$PB_SECRET" ]; then
+            echo "PLATBOOST_SECRET is not set"
+            exit 1
+          fi
+          echo "Service $PB_SERVICE_ID secret present in CI environment"
           
