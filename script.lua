@@ -1,4 +1,26 @@
 --!strict
+local envGuard: { [any]: any } = (typeof(getgenv) == "function" and getgenv()) or _G
+
+local function assertOfficialLoader(): boolean
+	local token: any = envGuard.__HB_LOADER_TOKEN
+	local sig: any = envGuard.__HB_LOADER_SIG
+	if type(token) ~= "string" or #token < 12 then
+		warn("[HEISTBLOX] Direct execution blocked: launch via loader.lua.")
+		return false
+	end
+	if type(sig) ~= "string" or sig ~= tostring(game.PlaceId) .. ":" .. token then
+		warn("[HEISTBLOX] Invalid loader signature.")
+		return false
+	end
+	envGuard.__HB_LOADER_TOKEN = nil
+	envGuard.__HB_LOADER_SIG = nil
+	return true
+end
+
+if not assertOfficialLoader() then
+	return
+end
+
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local Lighting = game:GetService("Lighting")
@@ -35,7 +57,6 @@ export type HubConfig = {
 local ESP_INTERVAL: number = 1.4
 local TEXT_MAX_DIST: number = 38
 local MAX_LABELS: number = 14
-
 local localPlayer: Player = Players.LocalPlayer
 local camera: Camera? = workspace.CurrentCamera
 
@@ -75,10 +96,10 @@ local cfg: HubConfig = {
 	collapsed = false,
 }
 
-local env: { [any]: any } = (typeof(getgenv) == "function" and getgenv()) or _G
-if typeof(env.__HEISTBLOX_V7_CLEANUP) == "function" then
-	pcall(env.__HEISTBLOX_V7_CLEANUP)
+if typeof(envGuard.__HEISTBLOX_SCRIPT_CLEANUP) == "function" then
+	pcall(envGuard.__HEISTBLOX_SCRIPT_CLEANUP)
 end
+
 local function norm(s: string): string
 	return string.lower(string.gsub(s, "[%s_%-]", ""))
 end
@@ -141,7 +162,6 @@ local function getGearColor(role: TeamRole): Color3
 	if role == "Civilian" then return Color3.fromRGB(255, 236, 145) end
 	return Color3.fromRGB(208, 216, 230)
 end
-
 local function matchFromList(objName: string, list: { string }): string?
 	local nObj: string = norm(objName)
 	if #nObj < 2 then return nil end
@@ -185,9 +205,7 @@ local function getPlayerGearText(plr: Player): string
 
 	local parts: { string } = {}
 	table.insert(parts, if #hand > 0 then ("Hand: " .. table.concat(hand, ", ")) else "Hand: None")
-	if #bag > 0 then
-		table.insert(parts, "Bag: " .. table.concat(bag, ", "))
-	end
+	if #bag > 0 then table.insert(parts, "Bag: " .. table.concat(bag, ", ")) end
 	return table.concat(parts, " | ")
 end
 
@@ -205,8 +223,9 @@ local function getAdornee(inst: Instance): Instance?
 	local p: Instance? = inst.Parent
 	if p and (p:IsA("Model") or p:IsA("BasePart")) then return p end
 	return nil
-	end
-	local playerRecords: { [Player]: EspRecord } = {}
+end
+
+local playerRecords: { [Player]: EspRecord } = {}
 local worldRecords: { [Instance]: EspRecord } = {}
 local connections: { RBXScriptConnection } = {}
 local lastEspTick: number = 0
@@ -221,7 +240,7 @@ local function getGuiRoot(): Instance
 end
 
 local espContainer: Folder = Instance.new("Folder")
-espContainer.Name = "HeistBlox_V7_Esp"
+espContainer.Name = "HeistBlox_Script_Esp"
 espContainer.Parent = getGuiRoot()
 
 local function clearRecord(rec: EspRecord): ()
@@ -350,9 +369,8 @@ local function refreshEsp(): ()
 			end
 		end
 	end
-end
-
-local function canTargetRole(myRole: TeamRole, targetPlr: Player, targetRole: TeamRole): boolean
+								end
+								local function canTargetRole(myRole: TeamRole, targetPlr: Player, targetRole: TeamRole): boolean
 	if targetPlr == localPlayer then return false end
 	if myRole == "Civilian" or targetRole == "Civilian" then return false end
 	if myRole == "Criminal" then return targetRole == "Police" end
@@ -460,13 +478,12 @@ local function applyPlayerMods(): ()
 }
 
 local screenGui: ScreenGui = Instance.new("ScreenGui")
-screenGui.Name = "HeistBlox_V7_ProGui"
+screenGui.Name = "HeistBlox_Script_Gui"
 screenGui.ResetOnSpawn = false
 screenGui.IgnoreGuiInset = true
 screenGui.DisplayOrder = 1000
 screenGui.Parent = getGuiRoot()
 
--- Toast уведомления внизу справа
 local toastHolder: Frame = Instance.new("Frame")
 toastHolder.Size = UDim2.fromOffset(230, 140)
 toastHolder.Position = UDim2.new(1, -244, 1, -154)
@@ -493,17 +510,9 @@ local function pushToast(title: string, accent: Color3): ()
 	st.Thickness = 1.2
 	st.Parent = toast
 
-	local bar: Frame = Instance.new("Frame")
-	bar.Size = UDim2.new(0, 3, 1, -10)
-	bar.Position = UDim2.fromOffset(6, 5)
-	bar.BackgroundColor3 = accent
-	bar.BorderSizePixel = 0
-	bar.Parent = toast
-	Instance.new("UICorner", bar).CornerRadius = UDim.new(1, 0)
-
 	local lbl: TextLabel = Instance.new("TextLabel")
-	lbl.Size = UDim2.new(1, -20, 1, 0)
-	lbl.Position = UDim2.fromOffset(15, 0)
+	lbl.Size = UDim2.new(1, -16, 1, 0)
+	lbl.Position = UDim2.fromOffset(10, 0)
 	lbl.BackgroundTransparency = 1
 	lbl.Text = title
 	lbl.TextColor3 = PALETTE.textMain
@@ -522,7 +531,6 @@ local function pushToast(title: string, accent: Color3): ()
 	end)
 end
 
--- Главное окно
 local mainWin: Frame = Instance.new("Frame")
 mainWin.Name = "MainWindow"
 mainWin.Size = UDim2.fromOffset(620, 370)
@@ -548,7 +556,6 @@ winGrad.Color = ColorSequence.new({
 winGrad.Rotation = 25
 winGrad.Parent = winStroke
 
--- Сайдбар
 local sidePanel: Frame = Instance.new("Frame")
 sidePanel.Size = UDim2.new(0, 178, 1, -12)
 sidePanel.Position = UDim2.fromOffset(6, 6)
@@ -557,54 +564,20 @@ sidePanel.BorderSizePixel = 0
 sidePanel.Parent = mainWin
 Instance.new("UICorner", sidePanel).CornerRadius = UDim.new(0, 12)
 
-local titleRow: Frame = Instance.new("Frame")
-titleRow.Size = UDim2.new(1, -16, 0, 32)
-titleRow.Position = UDim2.fromOffset(10, 8)
-titleRow.BackgroundTransparency = 1
-titleRow.Parent = sidePanel
-
-local badgeIcon: Frame = Instance.new("Frame")
-badgeIcon.Size = UDim2.fromOffset(24, 24)
-badgeIcon.Position = UDim2.fromOffset(0, 4)
-badgeIcon.BackgroundColor3 = PALETTE.accentBlue
-badgeIcon.BorderSizePixel = 0
-badgeIcon.Parent = titleRow
-Instance.new("UICorner", badgeIcon).CornerRadius = UDim.new(0, 7)
-
-local badgeTxt: TextLabel = Instance.new("TextLabel")
-badgeTxt.Size = UDim2.fromScale(1, 1)
-badgeTxt.BackgroundTransparency = 1
-badgeTxt.Text = "HB"
-badgeTxt.TextColor3 = Color3.fromRGB(255, 255, 255)
-badgeTxt.Font = Enum.Font.GothamBlack
-badgeTxt.TextSize = 11
-badgeTxt.Parent = badgeIcon
-
 local brandLbl: TextLabel = Instance.new("TextLabel")
-brandLbl.Size = UDim2.new(1, -32, 0, 16)
-brandLbl.Position = UDim2.fromOffset(32, 2)
+brandLbl.Size = UDim2.new(1, -16, 0, 22)
+brandLbl.Position = UDim2.fromOffset(12, 10)
 brandLbl.BackgroundTransparency = 1
-brandLbl.Text = "HEISTBLOX"
-brandLbl.TextColor3 = PALETTE.textMain
+brandLbl.Text = "HEISTBLOX // HUB"
+brandLbl.TextColor3 = PALETTE.accentBlue
 brandLbl.TextXAlignment = Enum.TextXAlignment.Left
 brandLbl.Font = Enum.Font.GothamBlack
 brandLbl.TextSize = 13
-brandLbl.Parent = titleRow
-
-local verLbl: TextLabel = Instance.new("TextLabel")
-verLbl.Size = UDim2.new(1, -32, 0, 12)
-verLbl.Position = UDim2.fromOffset(32, 18)
-verLbl.BackgroundTransparency = 1
-verLbl.Text = "WIKI EDITION • V7"
-verLbl.TextColor3 = PALETTE.accentBlue
-verLbl.TextXAlignment = Enum.TextXAlignment.Left
-verLbl.Font = Enum.Font.GothamBold
-verLbl.TextSize = 9
-verLbl.Parent = titleRow
+brandLbl.Parent = sidePanel
 
 local searchBox: TextBox = Instance.new("TextBox")
 searchBox.Size = UDim2.new(1, -18, 0, 28)
-searchBox.Position = UDim2.fromOffset(9, 46)
+searchBox.Position = UDim2.fromOffset(9, 40)
 searchBox.BackgroundColor3 = PALETTE.bgRow
 searchBox.PlaceholderText = "Search features..."
 searchBox.PlaceholderColor3 = PALETTE.textSub
@@ -618,8 +591,8 @@ Instance.new("UICorner", searchBox).CornerRadius = UDim.new(0, 8)
 Instance.new("UIStroke", searchBox).Color = PALETTE.border
 
 local navHolder: Frame = Instance.new("Frame")
-navHolder.Size = UDim2.new(1, -18, 1, -124)
-navHolder.Position = UDim2.fromOffset(9, 82)
+navHolder.Size = UDim2.new(1, -18, 1, -118)
+navHolder.Position = UDim2.fromOffset(9, 76)
 navHolder.BackgroundTransparency = 1
 navHolder.Parent = sidePanel
 
@@ -628,7 +601,6 @@ navLayout.Padding = UDim.new(0, 5)
 navLayout.SortOrder = Enum.SortOrder.LayoutOrder
 navLayout.Parent = navHolder
 
--- Нижняя карточка профиля / роли в сайдбаре
 local profileCard: Frame = Instance.new("Frame")
 profileCard.Size = UDim2.new(1, -18, 0, 34)
 profileCard.Position = UDim2.new(0, 9, 1, -42)
@@ -894,23 +866,19 @@ local function createSliderCard(tab: TabId, title: string, minVal: number, maxVa
 
 	table.insert(searchNodes, { queryKey = string.lower(title), card = card, tab = tab })
 																				end
-																				-- Вкладка Visuals
-createToggleCard("Visuals", "Role Highlights", "Crimson, Blue & Yellow outlines", cfg.roleEsp, 1, function(v: boolean) cfg.roleEsp = v refreshEsp() end)
+																				createToggleCard("Visuals", "Role Highlights", "Crimson, Blue & Yellow outlines", cfg.roleEsp, 1, function(v: boolean) cfg.roleEsp = v refreshEsp() end)
 createToggleCard("Visuals", "Gear Under Player", "Wiki weapons & gadgets below feet", cfg.gearUnderPlayer, 2, function(v: boolean) cfg.gearUnderPlayer = v refreshEsp() end)
 createToggleCard("Visuals", "Wiki Loot ESP", "Cash, Watches, Keycards & Paintings", cfg.lootEsp, 3, function(v: boolean) cfg.lootEsp = v refreshEsp() end)
 createSliderCard("Visuals", "ESP Max Distance", 50, 800, cfg.maxEspRange, "m", 4, function(v: number) cfg.maxEspRange = v refreshEsp() end)
 
--- Вкладка Combat
 createToggleCard("Combat", "Safe Auto Aim", "Locks Police for Crim; OFF for Civ", cfg.autoAim, 1, function(v: boolean) cfg.autoAim = v end)
 createToggleCard("Combat", "Wall Check", "Raycast visibility before aiming", cfg.wallCheck, 2, function(v: boolean) cfg.wallCheck = v end)
 createSliderCard("Combat", "Aim Smoothness", 5, 100, math.floor(cfg.aimSmooth * 100), "%", 3, function(v: number) cfg.aimSmooth = v / 100 end)
 
--- Вкладка Tasks
 createToggleCard("Tasks", "Tasks & Vaults ESP", "Highlights objectives, safes & brews", cfg.taskVaultEsp, 1, function(v: boolean) cfg.taskVaultEsp = v refreshEsp() end)
 createToggleCard("Tasks", "Auto Interact", "Triggers nearby tasks & loot prompts", cfg.autoInteract, 2, function(v: boolean) cfg.autoInteract = v end)
 createSliderCard("Tasks", "Interact Radius", 6, 25, cfg.interactRange, "m", 3, function(v: number) cfg.interactRange = v end)
 
--- Вкладка Player
 createToggleCard("Player", "Speed Boost", "Custom movement speed multiplier", cfg.speedBoost, 1, function(v: boolean) cfg.speedBoost = v applyPlayerMods() end)
 createSliderCard("Player", "WalkSpeed", 16, 40, cfg.walkSpeed, "", 2, function(v: number) cfg.walkSpeed = v applyPlayerMods() end)
 createToggleCard("Player", "Fullbright", "Clear vision inside dark vaults", cfg.fullbright, 3, function(v: boolean)
@@ -919,7 +887,6 @@ createToggleCard("Player", "Fullbright", "Clear vision inside dark vaults", cfg.
 	applyPlayerMods()
 end)
 
--- Навигация по вкладкам
 local TAB_DESCRIPTIONS: { [TabId]: string } = {
 	Visuals = "Role highlights, wiki gear under player & loot markers",
 	Combat = "Role-safe aimbot with line-of-sight raycast check",
@@ -961,7 +928,6 @@ for idx: number, id: TabId in ipairs({ "Visuals", "Combat", "Tasks", "Player" })
 	btn.MouseButton1Click:Connect(function() switchTab(id) end)
 end
 
--- Поиск
 table.insert(connections, searchBox:GetPropertyChangedSignal("Text"):Connect(function()
 	local q: string = string.lower(searchBox.Text)
 	if q == "" then
@@ -984,7 +950,6 @@ table.insert(connections, searchBox:GetPropertyChangedSignal("Text"):Connect(fun
 	end
 end))
 
--- Перетаскиваемый куб HP с анимированным градиентом
 local hpCube: TextButton = Instance.new("TextButton")
 hpCube.Name = "HP_Cube"
 hpCube.Size = UDim2.fromOffset(54, 54)
@@ -1098,7 +1063,7 @@ table.insert(connections, RunService.Heartbeat:Connect(function()
 	end
 end))
 
-env.__HEISTBLOX_V7_CLEANUP = cleanup
+envGuard.__HEISTBLOX_SCRIPT_CLEANUP = cleanup
 refreshEsp()
-pushToast("HEISTBLOX V7 Pro Ready", PALETTE.accentBlue)
+pushToast("HEISTBLOX Pro Ready", PALETTE.accentBlue)
 																									
