@@ -4,11 +4,12 @@ local envGuard: { [any]: any } = (typeof(getgenv) == "function" and getgenv()) o
 local function assertOfficialLoader(): boolean
 	local token: any = envGuard.__HB_LOADER_TOKEN
 	local sig: any = envGuard.__HB_LOADER_SIG
-	if type(token) ~= "string" or #token < 12 then
+	if type(token) ~= "string" or #token < 8 then
 		warn("[HEISTBLOX] Direct execution blocked: launch via loader.lua.")
 		return false
 	end
-	if type(sig) ~= "string" or sig ~= tostring(game.PlaceId) .. ":" .. token then
+	local expectedSig: string = tostring(game.PlaceId) .. ":" .. tostring(game.JobId) .. ":" .. token
+	if type(sig) ~= "string" or sig ~= expectedSig then
 		warn("[HEISTBLOX] Invalid loader signature.")
 		return false
 	end
@@ -53,10 +54,10 @@ export type HubConfig = {
 	maxEspRange: number,
 	collapsed: boolean,
 }
-
 local ESP_INTERVAL: number = 1.4
 local TEXT_MAX_DIST: number = 38
 local MAX_LABELS: number = 14
+
 local localPlayer: Player = Players.LocalPlayer
 local camera: Camera? = workspace.CurrentCamera
 
@@ -99,7 +100,6 @@ local cfg: HubConfig = {
 if typeof(envGuard.__HEISTBLOX_SCRIPT_CLEANUP) == "function" then
 	pcall(envGuard.__HEISTBLOX_SCRIPT_CLEANUP)
 end
-
 local function norm(s: string): string
 	return string.lower(string.gsub(s, "[%s_%-]", ""))
 end
@@ -207,9 +207,8 @@ local function getPlayerGearText(plr: Player): string
 	table.insert(parts, if #hand > 0 then ("Hand: " .. table.concat(hand, ", ")) else "Hand: None")
 	if #bag > 0 then table.insert(parts, "Bag: " .. table.concat(bag, ", ")) end
 	return table.concat(parts, " | ")
-end
-
-local function getWorldPos(inst: Instance): Vector3?
+	end
+	local function getWorldPos(inst: Instance): Vector3?
 	if inst:IsA("BasePart") then return inst.Position end
 	if inst:IsA("Model") then return inst:GetPivot().Position end
 	local p: Instance? = inst.Parent
@@ -292,9 +291,8 @@ local function makeBillboard(adornee: Instance, offset: Vector3, size: UDim2, te
 	lbl.TextWrapped = true
 	lbl.Parent = bb
 	return bb
-end
-
-local function refreshEsp(): ()
+	end
+	local function refreshEsp(): ()
 	camera = workspace.CurrentCamera or camera
 	local myChar: Model? = localPlayer.Character
 	local myRoot: BasePart? = if myChar then (myChar:FindFirstChild("HumanoidRootPart") :: BasePart?) else nil
@@ -710,9 +708,8 @@ for _, id: TabId in ipairs({ "Visuals", "Combat", "Tasks", "Player" }) do
 	gl.SortOrder = Enum.SortOrder.LayoutOrder
 	gl.Parent = page
 	tabPages[id] = page
-end
-
-type SearchNode = { queryKey: string, card: Frame, tab: TabId }
+												end
+												type SearchNode = { queryKey: string, card: Frame, tab: TabId }
 local searchNodes: { SearchNode } = {}
 
 local function createToggleCard(tab: TabId, title: string, desc: string, initState: boolean, order: number, callback: (boolean) -> ()): ()
@@ -784,9 +781,8 @@ local function createToggleCard(tab: TabId, title: string, desc: string, initSta
 	end)
 
 	table.insert(searchNodes, { queryKey = string.lower(title .. " " .. desc), card = card, tab = tab })
-end
-
-local function createSliderCard(tab: TabId, title: string, minVal: number, maxVal: number, initVal: number, suffix: string, order: number, onChange: (number) -> ()): ()
+																				end
+																				local function createSliderCard(tab: TabId, title: string, minVal: number, maxVal: number, initVal: number, suffix: string, order: number, onChange: (number) -> ()): ()
 	local current: number = initVal
 	local card: Frame = Instance.new("Frame")
 	card.LayoutOrder = order
@@ -926,9 +922,8 @@ for idx: number, id: TabId in ipairs({ "Visuals", "Combat", "Tasks", "Player" })
 	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 8)
 	navButtons[id] = btn
 	btn.MouseButton1Click:Connect(function() switchTab(id) end)
-end
-
-table.insert(connections, searchBox:GetPropertyChangedSignal("Text"):Connect(function()
+																								end
+																								table.insert(connections, searchBox:GetPropertyChangedSignal("Text"):Connect(function()
 	local q: string = string.lower(searchBox.Text)
 	if q == "" then
 		for _, node: SearchNode in ipairs(searchNodes) do
