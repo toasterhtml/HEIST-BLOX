@@ -6,8 +6,9 @@ local localPlayer: Player = Players.LocalPlayer
 local envLoader: { [any]: any } = (typeof(getgenv) == "function" and getgenv()) or _G
 
 local DEFAULT_SERVICE_ID: string = "38863"
-local SECRET_URL: string = "https://raw.githubusercontent.com/toasterhtml/HEISTBLOX/main/config/platboost_secret.txt"
-local MAIN_SCRIPT_URL: string = "https://raw.githubusercontent.com/toasterhtml/HEISTBLOX/main/script.lua"
+local SECRET_URL: string = "https://raw.githubusercontent.com/toasterhtml/HEISTBLOX/refs/heads/main/config/platboost_secret.txt"
+local MAIN_SCRIPT_URL: string = "local MAIN_SCRIPT_URL: string = "https://raw.githubusercontent.com/toasterhtml/HEIST-BLOX/refs/heads/main/script.lua"
+"
 
 local function fetchRepoSecret(): (string, string)
 	local ok: boolean, raw: any = pcall(function()
